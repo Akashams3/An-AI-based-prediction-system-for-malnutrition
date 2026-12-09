@@ -34,37 +34,37 @@ import { getPublicConfig } from '../services/publicService';
 const WORKFLOW_STEPS = [
   {
     step: '01',
-    title: 'Parent Registration',
+    title: 'Coordinator / Admin Access',
     description:
-      'Parents or guardians create a private family account to securely manage their own children.',
+      'Regional coordinators and health officers sign in to access district baselines and group forecasting.',
     icon: UserPlus,
   },
   {
     step: '02',
-    title: 'Child Information & Photo Upload',
+    title: 'Select District or Upload Survey',
     description:
-      'Enter child age or date of birth, gender, height, weight, optional MUAC, and an optional reference photograph.',
+      'Choose any district baseline or upload a group survey CSV file.',
     icon: Camera,
   },
   {
     step: '03',
-    title: 'Nutritional Assessment',
+    title: 'Adjust Health Indicators',
     description:
-      'Submit structured anthropometric measurements through the guided assessment workflow.',
+      'Fine-tune key public-health drivers like maternal literacy, clean water, sanitation, and diet.',
     icon: ClipboardCheck,
   },
   {
     step: '04',
-    title: 'Backend Risk Analysis',
+    title: 'AI Prevalence Forecasting',
     description:
-      'Measurements persist in MySQL and integrate with the pluggable AI screening engine for clinical support.',
+      'Predicts Stunting %, Wasting %, and Underweight % with population risk levels.',
     icon: Server,
   },
   {
     step: '05',
-    title: 'Diet Guidance & Specialist Care',
+    title: 'Alerts & Community Interventions',
     description:
-      'Review tailored nutritional guidance, assessment history, and pediatric specialist follow-up advice.',
+      'High-prevalence regions automatically trigger early warning alerts, diet plans, and NRC referrals.',
     icon: Stethoscope,
   },
 ];
@@ -80,7 +80,7 @@ const PORTAL_FEATURES = [
   {
     title: 'Nutritional Risk Assessment',
     description:
-      'Structured anthropometric intake stored in MySQL and prepared for WHO Z-score and ML risk evaluation.',
+      'Structured health and nutrition intake for automated population risk evaluation.',
     icon: ClipboardCheck,
     accent: 'bg-blue-50 text-[#1E3A8A]',
   },
@@ -334,10 +334,9 @@ export default function LandingPage() {
             </h1>
 
             <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-200 sm:text-lg">
-              NutriGuard AI helps parents and healthcare professionals monitor
-              child growth, identify potential nutritional risks, and coordinate
-              timely nutritional care through structured assessments stored
-              securely in MySQL.
+              NutriGuard AI helps coordinators and healthcare administrators monitor
+              regional child nutrition, identify high-risk districts, and coordinate
+              timely community interventions.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3.5">
@@ -363,7 +362,7 @@ export default function LandingPage() {
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-300" />
-                <span>MySQL Persistent Growth Intake</span>
+                <span>Regional Baseline Explorer</span>
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-300" />
@@ -426,22 +425,22 @@ export default function LandingPage() {
               <div className="mt-4 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
                   <span className="font-medium text-slate-700">
-                    Anthropometric Inputs
+                    Group Survey Inputs
                   </span>
                   <span className="font-semibold text-[#0F2A56]">
-                    Height • Weight • MUAC
+                    Health &amp; Nutrition Indicators
                   </span>
                 </div>
                 <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
                   <span className="font-medium text-slate-700">
-                    AI Screening Engine
+                    AI Risk Engine
                   </span>
                   <span
                     className={`font-semibold ${
                       aiConfigured ? 'text-emerald-700' : 'text-amber-700'
                     }`}
                   >
-                    {aiConfigured ? 'Connected & Active' : 'Ready to Configure'}
+                    {aiConfigured ? 'Connected & Active' : 'Loading Models'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
@@ -544,8 +543,8 @@ export default function LandingPage() {
               How NutriGuard AI Works
             </h2>
             <p className="mt-2 text-sm text-slate-600">
-              A clear, guided workflow from family registration to database-backed
-              nutritional tracking and clinical recommendations.
+              A clear, guided workflow from coordinator access to AI-assisted
+              nutritional forecasting and community care recommendations.
             </p>
           </div>
 
@@ -591,7 +590,7 @@ export default function LandingPage() {
             Key Features Built for Families &amp; Care Teams
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            Designed around clarity, privacy, and FastAPI + MySQL persistence.
+            Designed around clarity, privacy, and reliable public-health tracking.
           </p>
         </div>
 
@@ -755,7 +754,7 @@ export default function LandingPage() {
                 Email Support
               </p>
               <p className="mt-1 text-xs text-slate-600">
-                {portalConfig.support_email || 'Loaded from database'}
+                {portalConfig.support_email || 'support@nutriguard-portal.org'}
               </p>
               <p className="mt-0.5 text-[11px] text-slate-400">
                 {portalConfig.support_hours || ''}
@@ -835,7 +834,7 @@ export default function LandingPage() {
         </div>
 
         <div className="border-t border-white/10 px-4 py-4 text-center text-xs text-slate-400">
-          NutriGuard AI • FastAPI + MySQL Connected
+          NutriGuard AI • Group &amp; District Nutrition Portal
         </div>
       </footer>
     </div>

@@ -2,12 +2,11 @@ import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
-  UserPlus,
-  Users,
-  ClipboardCheck,
-  Activity,
+  Layers,
   AlertTriangle,
   Apple,
+  Stethoscope,
+  Bell,
   FileBarChart2,
   Settings,
   HeartPulse,
@@ -18,27 +17,23 @@ import { useAuth } from '../../context/AuthContext';
 
 const ADMIN_NAV_ITEMS = [
   { label: 'Dashboard', path: '/admin/dashboard', icon: LayoutDashboard },
-  { label: 'Register Child', path: '/admin/register-child', icon: UserPlus },
-  { label: 'Children Records', path: '/admin/children', icon: Users },
-  {
-    label: 'Nutritional Assessment',
-    path: '/admin/nutritional-assessment',
-    icon: ClipboardCheck,
-  },
-  { label: 'Risk Prediction', path: '/admin/risk-prediction', icon: Activity },
+  { label: 'District & Group Records', path: '/admin/children', icon: Layers },
   { label: 'Early Warning Alerts', path: '/admin/alerts', icon: AlertTriangle },
   {
     label: 'Diet Recommendations',
     path: '/admin/diet-recommendations',
     icon: Apple,
   },
+  {
+    label: 'NRC / Specialist Referrals',
+    path: '/admin/referrals',
+    icon: Stethoscope,
+  },
+  { label: 'Notifications', path: '/admin/notifications', icon: Bell },
   { label: 'Reports', path: '/admin/reports', icon: FileBarChart2 },
   { label: 'Settings', path: '/admin/settings', icon: Settings },
 ];
 
-/**
- * Responsive Admin healthcare sidebar navigation.
- */
 export default function Sidebar({ isOpen, onClose }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -74,7 +69,7 @@ export default function Sidebar({ isOpen, onClose }) {
                 NutriGuard AI
               </span>
               <span className="block text-[11px] font-medium text-slate-500">
-                Early Warning System
+                Group &amp; District System
               </span>
             </div>
           </div>
@@ -89,10 +84,7 @@ export default function Sidebar({ isOpen, onClose }) {
           </button>
         </div>
 
-        <nav
-          className="flex-1 space-y-1 overflow-y-auto px-3 py-4"
-          aria-label="Main Navigation"
-        >
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Main Navigation">
           {ADMIN_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -130,7 +122,7 @@ export default function Sidebar({ isOpen, onClose }) {
               {user?.facility || 'Clinical Nutrition Center'}
             </p>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              FastAPI + MySQL Connected
+              AI Screening System Active
             </p>
           </div>
 

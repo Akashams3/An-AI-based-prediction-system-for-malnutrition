@@ -2,46 +2,47 @@ import csv
 import io
 from datetime import date, datetime
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func
+import pandas as pd
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.dependencies import require_admin
 from app.models import (
-    Assessment,
-    Child,
-    ChildDietPlan,
+    CoordinatorNotification,
+    District,
     EarlyWarningAlert,
     GeneratedReport,
+    GroupAssessment,
+    GroupDietPlan,
     NutritionGuideline,
-    RiskPrediction,
     Specialist,
     SpecialistReferral,
     User,
 )
+from app.routers.parent import run_and_store_group_prediction
 from app.schemas import (
     AlertCreateRequest,
     AlertReviewRequest,
-    AssessmentCreateRequest,
-    ChildDietPlanCreateRequest,
-    ChildUpdateRequest,
+    CoordinatorNotificationCreateRequest,
+    GroupDietPlanCreateRequest,
+    GroupPredictionRequest,
     NutritionGuidelineCreateRequest,
     NutritionGuidelineUpdateRequest,
     ReferralCreateRequest,
     ReferralStatusUpdateRequest,
     ReportGenerateRequest,
     SpecialistCreateRequest,
+    WorkflowStatusUpdateRequest,
 )
 from app.services.ai_service import ai_service
-from app.services.code_generator import compute_age_months, generate_code
-from app.services.file_storage import delete_uploaded_file, save_child_photo
+from app.services.code_generator import generate_code
 from app.services.serializers import (
     serialize_alert,
-    serialize_assessment,
-    serialize_child,
     serialize_diet_plan,
+    serialize_group_assessment,
     serialize_guideline,
+    serialize_notification,
     serialize_referral,
     serialize_report,
     serialize_specialist,
@@ -50,16 +51,16 @@ from app.services.serializers import (
 router = APIRouter(prefix="/api/admin", tags=["Admin Clinical Portal"])
 
 
-def _get_child_by_code(db: Session, child_code: str) -> Child:
-    child = (
-        db.query(Child)
-        .options(joinedload(Child.parent))
-        .filter(Child.child_code == child_code)
+def _get_group_assessment(db: Session, code: str) -> GroupAssessment:
+    ga = (
+        db.query(GroupAssessment)
+        .options(joinedload(GroupAssessment.district))
+        .filter(GroupAssessment.assessment_code == code)
         .first()
     )
-    if not child:
-        raise HTTPException(status_code=404, detail="Child record not found.")
-    return child
+    if not ga:
+        raise HTTPException(status_code=404, detail="Group assessment not found.")
+    return ga
 
 
 @router.get("/dashboard")
@@ -67,12 +68,32 @@ def get_admin_dashboard(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    total_children = db.query(Child).count()
-    total_assessments = db.query(Assessment).count()
-    low_risk = db.query(Child).filter(Child.latest_risk_status == "Low Risk").count()
-    moderate_risk = db.query(Child).filter(Child.latest_risk_status == "Moderate Risk").count()
-    high_risk = db.query(Child).filter(Child.latest_risk_status == "High Risk").count()
-    pending_ai = db.query(Child).filter(Child.latest_risk_status == "Pending AI").count()
+    total_districts = db.query(District).count()
+    assessments = (
+        db.query(GroupAssessment)
+        .options(joinedload(GroupAssessment.district))
+        .order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc())
+        .all()
+    )
+    total_assessments = len(assessments)
+
+    if total_assessments > 0:
+        low_risk = sum(1 for a in assessments if a.risk_status == "Low Risk")
+        moderate_risk = sum(1 for a in assessments if a.risk_status == "Moderate Risk")
+        high_risk = sum(1 for a in assessments if a.risk_status == "High Risk")
+        avg_stunting = round(sum(float(a.stunting_pct) for a in assessments) / total_assessments, 1)
+        avg_wasting = round(sum(float(a.wasting_pct) for a in assessments) / total_assessments, 1)
+        avg_underweight = round(sum(float(a.underweight_pct) for a in assessments) / total_assessments, 1)
+    else:
+        # Summarize baseline districts from MySQL when no custom assessments yet
+        districts = db.query(District).all()
+        low_risk = sum(1 for d in districts if d.latest_risk_status == "Low Risk")
+        moderate_risk = sum(1 for d in districts if d.latest_risk_status == "Moderate Risk")
+        high_risk = sum(1 for d in districts if d.latest_risk_status == "High Risk")
+        avg_stunting = 0.0
+        avg_wasting = 0.0
+        avg_underweight = 0.0
+
     pending_alerts = (
         db.query(EarlyWarningAlert)
         .filter(EarlyWarningAlert.status == "Pending Review")
@@ -83,17 +104,11 @@ def get_admin_dashboard(
         {"name": "Low Risk", "value": low_risk, "color": "#16A34A"},
         {"name": "Moderate Risk", "value": moderate_risk, "color": "#F59E0B"},
         {"name": "High Risk", "value": high_risk, "color": "#DC2626"},
-        {"name": "Pending AI", "value": pending_ai, "color": "#64748B"},
     ]
 
-    # Monthly assessment trends from MySQL
-    assessments_all = (
-        db.query(Assessment)
-        .order_by(Assessment.assessment_date.asc())
-        .all()
-    )
+    # Monthly assessment trends
     buckets: dict[str, dict] = {}
-    for a in assessments_all:
+    for a in reversed(assessments):
         key = a.assessment_date.strftime("%Y-%m")
         label = a.assessment_date.strftime("%b %Y")
         if key not in buckets:
@@ -102,81 +117,62 @@ def get_admin_dashboard(
                 "totalAssessments": 0,
                 "highRisk": 0,
                 "moderateRisk": 0,
-                "lowRisk": 0,
-                "pendingAi": 0,
             }
         buckets[key]["totalAssessments"] += 1
         if a.risk_status == "High Risk":
             buckets[key]["highRisk"] += 1
         elif a.risk_status == "Moderate Risk":
             buckets[key]["moderateRisk"] += 1
-        elif a.risk_status == "Low Risk":
-            buckets[key]["lowRisk"] += 1
-        else:
-            buckets[key]["pendingAi"] += 1
 
     monthly_trends = list(buckets.values())[-6:]
 
-    recent_assessments = (
-        db.query(Assessment)
-        .options(joinedload(Assessment.child), joinedload(Assessment.prediction))
-        .order_by(Assessment.assessment_date.desc(), Assessment.id.desc())
-        .limit(8)
-        .all()
-    )
-
     recent_alerts = (
         db.query(EarlyWarningAlert)
-        .options(joinedload(EarlyWarningAlert.child))
+        .options(joinedload(EarlyWarningAlert.group_assessment))
         .order_by(EarlyWarningAlert.alert_date.desc(), EarlyWarningAlert.id.desc())
         .limit(5)
         .all()
     )
 
-    def pct(part: int) -> str:
-        if total_children == 0:
-            return "0% of monitored children"
-        return f"{round((part / total_children) * 100, 1)}% of monitored children"
-
     stats = [
         {
-            "id": "total-children",
-            "title": "Total Registered Children",
-            "value": str(total_children),
-            "subtitle": "Active pediatric records",
-            "trend": f"{pending_ai} pending AI analysis",
+            "id": "total-districts",
+            "title": "Districts in Database",
+            "value": str(total_districts),
+            "subtitle": "NFHS-5 baseline regions",
+            "trend": "Ready for group screening",
             "color": "blue",
         },
         {
             "id": "total-assessments",
-            "title": "Total Assessments",
+            "title": "Group Assessments",
             "value": str(total_assessments),
-            "subtitle": "Recorded screenings",
-            "trend": f"{pending_alerts} open alerts",
+            "subtitle": f"Avg Stunting: {avg_stunting}%",
+            "trend": f"Avg Wasting: {avg_wasting}% • UW: {avg_underweight}%",
             "color": "navy",
         },
         {
             "id": "low-risk",
             "title": "Low Risk",
             "value": str(low_risk),
-            "subtitle": pct(low_risk),
-            "trend": "Within normal thresholds",
+            "subtitle": "Below WHO moderate cutoffs",
+            "trend": "Routine surveillance",
             "color": "green",
         },
         {
             "id": "moderate-risk",
             "title": "Moderate Risk",
             "value": str(moderate_risk),
-            "subtitle": pct(moderate_risk),
-            "trend": "Follow-up recommended",
+            "subtitle": "Elevated prevalence",
+            "trend": "Monthly nutrition camp",
             "color": "orange",
         },
         {
             "id": "high-risk",
             "title": "High Risk",
             "value": str(high_risk),
-            "subtitle": pct(high_risk),
-            "trend": "Priority review needed",
+            "subtitle": f"{pending_alerts} pending alerts",
+            "trend": "Priority intervention needed",
             "color": "red",
         },
     ]
@@ -185,312 +181,164 @@ def get_admin_dashboard(
         "stats": stats,
         "riskDistribution": risk_distribution,
         "monthlyTrends": monthly_trends,
-        "recentAssessments": [serialize_assessment(a) for a in recent_assessments],
+        "recentAssessments": [serialize_group_assessment(a) for a in assessments[:8]],
         "recentAlerts": [serialize_alert(al) for al in recent_alerts],
         "pendingAlertsCount": pending_alerts,
-        "aiStatus": ai_service.get_status(db),
+        "aiStatus": ai_service.get_status(),
     }
 
 
-@router.get("/children")
-def list_admin_children(
+@router.get("/groups")
+def list_admin_groups(
     search: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
     risk_status: Optional[str] = Query(default=None),
-    gender: Optional[str] = Query(default=None),
     sort_by: str = Query(default="created_at"),
     sort_dir: str = Query(default="desc"),
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Child).options(joinedload(Child.parent))
+    query = db.query(GroupAssessment).options(joinedload(GroupAssessment.district))
     if search and search.strip():
         like = f"%{search.strip()}%"
         query = query.filter(
-            (Child.full_name.ilike(like))
-            | (Child.child_code.ilike(like))
-            | (Child.guardian_name.ilike(like))
-            | (Child.region_or_ward.ilike(like))
+            (GroupAssessment.group_name.ilike(like))
+            | (GroupAssessment.district_name.ilike(like))
+            | (GroupAssessment.state_name.ilike(like))
+            | (GroupAssessment.assessment_code.ilike(like))
         )
+    if state and state != "All":
+        query = query.filter(GroupAssessment.state_name == state)
     if risk_status and risk_status != "All":
-        query = query.filter(Child.latest_risk_status == risk_status)
-    if gender and gender != "All":
-        query = query.filter(Child.gender == gender)
+        query = query.filter(GroupAssessment.risk_status == risk_status)
 
     sort_map = {
-        "created_at": Child.created_at,
-        "name": Child.full_name,
-        "age_months": Child.age_months,
-        "latest_assessment_date": Child.latest_assessment_date,
-        "risk_status": Child.latest_risk_status,
+        "created_at": GroupAssessment.created_at,
+        "group_name": GroupAssessment.group_name,
+        "stunting_pct": GroupAssessment.stunting_pct,
+        "wasting_pct": GroupAssessment.wasting_pct,
+        "underweight_pct": GroupAssessment.underweight_pct,
+        "risk_status": GroupAssessment.risk_status,
     }
-    col = sort_map.get(sort_by, Child.created_at)
+    col = sort_map.get(sort_by, GroupAssessment.created_at)
     query = query.order_by(col.asc() if sort_dir == "asc" else col.desc())
 
-    children = query.all()
-    return {"items": [serialize_child(c) for c in children]}
+    items = query.all()
+    return {"items": [serialize_group_assessment(a) for a in items]}
 
 
-@router.post("/children", status_code=status.HTTP_201_CREATED)
-async def create_admin_child(
-    name: str = Form(..., min_length=2, max_length=150),
-    gender: str = Form(...),
-    height_cm: float = Form(...),
-    weight_kg: float = Form(...),
-    dob: Optional[str] = Form(default=None),
-    age_months: Optional[int] = Form(default=None),
-    muac_cm: Optional[float] = Form(default=None),
-    parent_email: Optional[str] = Form(default=None),
-    guardian_name: Optional[str] = Form(default=None),
-    guardian_phone: Optional[str] = Form(default=None),
-    region_or_ward: Optional[str] = Form(default=None),
-    notes: Optional[str] = Form(default=None),
-    photo: Optional[UploadFile] = File(default=None),
+@router.get("/groups/{assessment_code}")
+def get_admin_group_detail(
+    assessment_code: str,
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    if gender not in ("Male", "Female", "Other"):
-        raise HTTPException(status_code=400, detail="Gender must be Male, Female, or Other.")
-    if height_cm < 30 or height_cm > 220:
-        raise HTTPException(status_code=400, detail="Height must be between 30 and 220 cm.")
-    if weight_kg < 1 or weight_kg > 150:
-        raise HTTPException(status_code=400, detail="Weight must be between 1 and 150 kg.")
-
-    parsed_dob = None
-    if dob and dob.strip():
-        try:
-            parsed_dob = date.fromisoformat(dob.strip())
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid date of birth format (YYYY-MM-DD).")
-
-    computed_months = compute_age_months(parsed_dob, age_months)
-    if computed_months is None:
-        raise HTTPException(status_code=400, detail="Date of Birth or Age in Months is required.")
-
-    parent_user = None
-    if parent_email and parent_email.strip():
-        parent_user = (
-            db.query(User)
-            .filter(User.email == parent_email.strip().lower(), User.role == "parent")
-            .first()
-        )
-        if not parent_user:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No registered parent account found with email '{parent_email.strip()}'. Leave blank or enter a registered parent email.",
-            )
-
-    photo_path = await save_child_photo(photo)
-
-    child = Child(
-        child_code=generate_code(db, Child, "child_code", "CH"),
-        parent_id=parent_user.id if parent_user else None,
-        registered_by_user_id=current_admin.id,
-        full_name=name.strip(),
-        date_of_birth=parsed_dob,
-        age_months=computed_months,
-        gender=gender,
-        guardian_name=(guardian_name.strip() if guardian_name and guardian_name.strip() else (parent_user.full_name if parent_user else None)),
-        guardian_phone=(guardian_phone.strip() if guardian_phone and guardian_phone.strip() else (parent_user.phone if parent_user else None)),
-        region_or_ward=region_or_ward.strip() if region_or_ward and region_or_ward.strip() else None,
-        photo_path=photo_path,
-        latest_height_cm=height_cm,
-        latest_weight_kg=weight_kg,
-        latest_muac_cm=muac_cm,
-        latest_risk_status="Pending AI",
-        notes=notes.strip() if notes and notes.strip() else None,
-    )
-    db.add(child)
-    db.commit()
-    db.refresh(child)
-    return {"child": serialize_child(child)}
-
-
-@router.get("/children/{child_code}")
-def get_admin_child_detail(
-    child_code: str,
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    child = _get_child_by_code(db, child_code)
-    assessments = (
-        db.query(Assessment)
-        .options(joinedload(Assessment.prediction), joinedload(Assessment.child))
-        .filter(Assessment.child_id == child.id)
-        .order_by(Assessment.assessment_date.desc(), Assessment.id.desc())
-        .all()
-    )
+    ga = _get_group_assessment(db, assessment_code)
     alerts = (
         db.query(EarlyWarningAlert)
-        .options(joinedload(EarlyWarningAlert.child))
-        .filter(EarlyWarningAlert.child_id == child.id)
-        .order_by(EarlyWarningAlert.alert_date.desc(), EarlyWarningAlert.id.desc())
+        .options(joinedload(EarlyWarningAlert.group_assessment))
+        .filter(EarlyWarningAlert.group_assessment_id == ga.id)
+        .order_by(EarlyWarningAlert.alert_date.desc())
         .all()
     )
+    guidelines_map = {g.id: g for g in db.query(NutritionGuideline).all()}
     diet_plans = (
-        db.query(ChildDietPlan)
-        .options(joinedload(ChildDietPlan.child))
-        .filter(ChildDietPlan.child_id == child.id)
-        .order_by(ChildDietPlan.created_at.desc())
+        db.query(GroupDietPlan)
+        .options(joinedload(GroupDietPlan.group_assessment))
+        .filter(GroupDietPlan.group_assessment_id == ga.id)
+        .order_by(GroupDietPlan.created_at.desc())
         .all()
     )
     referrals = (
         db.query(SpecialistReferral)
-        .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.child))
-        .filter(SpecialistReferral.child_id == child.id)
+        .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
+        .filter(SpecialistReferral.group_assessment_id == ga.id)
         .order_by(SpecialistReferral.created_at.desc())
         .all()
     )
 
-    growth_history = [
-        {
-            "date": a.assessment_date.isoformat(),
-            "heightCm": float(a.height_cm),
-            "weightKg": float(a.weight_kg),
-            "muacCm": float(a.muac_cm) if a.muac_cm is not None else None,
-            "assessmentCode": a.assessment_code,
-        }
-        for a in reversed(assessments)
-    ]
-
-    return {
-        "child": serialize_child(child),
-        "assessments": [serialize_assessment(a) for a in assessments],
-        "alerts": [serialize_alert(al) for al in alerts],
-        "dietPlans": [serialize_diet_plan(p) for p in diet_plans],
-        "referrals": [serialize_referral(r) for r in referrals],
-        "growthHistory": growth_history,
-    }
-
-
-@router.put("/children/{child_code}")
-def update_admin_child(
-    child_code: str,
-    payload: ChildUpdateRequest,
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    child = _get_child_by_code(db, child_code)
-    if payload.name is not None:
-        child.full_name = payload.name.strip()
-    if payload.dob is not None:
-        child.date_of_birth = payload.dob
-        if payload.ageMonths is None:
-            child.age_months = compute_age_months(payload.dob, None)
-    if payload.ageMonths is not None:
-        child.age_months = payload.ageMonths
-    if payload.gender is not None:
-        child.gender = payload.gender
-    if payload.heightCm is not None:
-        child.latest_height_cm = payload.heightCm
-    if payload.weightKg is not None:
-        child.latest_weight_kg = payload.weightKg
-    if payload.muacCm is not None:
-        child.latest_muac_cm = payload.muacCm
-    if payload.guardianName is not None:
-        child.guardian_name = payload.guardianName.strip()
-    if payload.guardianPhone is not None:
-        child.guardian_phone = payload.guardianPhone.strip()
-    if payload.regionOrWard is not None:
-        child.region_or_ward = payload.regionOrWard.strip()
-    if payload.notes is not None:
-        child.notes = payload.notes.strip()
-
-    db.commit()
-    db.refresh(child)
-    return {"child": serialize_child(child)}
-
-
-@router.delete("/children/{child_code}")
-def delete_admin_child(
-    child_code: str,
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    child = _get_child_by_code(db, child_code)
-    photo_path = child.photo_path
-    db.delete(child)
-    db.commit()
-    delete_uploaded_file(photo_path)
-    return {"message": f"Child record {child_code} deleted."}
-
-
-@router.get("/assessments")
-def list_admin_assessments(
-    search: Optional[str] = Query(default=None),
-    risk_status: Optional[str] = Query(default=None),
-    ai_status: Optional[str] = Query(default=None),
-    child_id: Optional[str] = Query(default=None),
-    current_admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    query = (
-        db.query(Assessment)
-        .join(Child, Assessment.child_id == Child.id)
-        .options(joinedload(Assessment.child), joinedload(Assessment.prediction))
-    )
-    if search and search.strip():
-        like = f"%{search.strip()}%"
-        query = query.filter(
-            (Child.full_name.ilike(like))
-            | (Child.child_code.ilike(like))
-            | (Assessment.assessment_code.ilike(like))
+    history = []
+    if ga.district_id:
+        hist_rows = (
+            db.query(GroupAssessment)
+            .filter(GroupAssessment.district_id == ga.district_id)
+            .order_by(GroupAssessment.assessment_date.asc(), GroupAssessment.id.asc())
+            .all()
         )
-    if risk_status and risk_status != "All":
-        query = query.filter(Assessment.risk_status == risk_status)
-    if ai_status and ai_status != "All":
-        query = query.filter(Assessment.ai_status == ai_status)
-    if child_id:
-        query = query.filter(Child.child_code == child_id)
+        history = [
+            {
+                "date": h.assessment_date.isoformat(),
+                "stuntingPct": float(h.stunting_pct),
+                "wastingPct": float(h.wasting_pct),
+                "underweightPct": float(h.underweight_pct),
+                "assessmentCode": h.assessment_code,
+            }
+            for h in hist_rows
+        ]
 
-    items = query.order_by(Assessment.assessment_date.desc(), Assessment.id.desc()).all()
     return {
-        "items": [serialize_assessment(a) for a in items],
-        "aiStatus": ai_service.get_status(db),
+        "assessment": serialize_group_assessment(ga, include_indicators=True),
+        "alerts": [serialize_alert(al) for al in alerts],
+        "dietPlans": [serialize_diet_plan(p, guidelines_map) for p in diet_plans],
+        "referrals": [serialize_referral(r) for r in referrals],
+        "trendHistory": history,
     }
 
 
-@router.post("/assessments", status_code=status.HTTP_201_CREATED)
-def create_admin_assessment(
-    payload: AssessmentCreateRequest,
+@router.delete("/groups/{assessment_code}")
+def delete_admin_group_assessment(
+    assessment_code: str,
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    child = _get_child_by_code(db, payload.child_id)
-    assess_date = payload.assessment_date or date.today()
-    age_months = compute_age_months(child.date_of_birth, child.age_months)
-
-    assessment = Assessment(
-        assessment_code=generate_code(db, Assessment, "assessment_code", "ASM"),
-        child_id=child.id,
-        submitted_by_user_id=current_admin.id,
-        assessment_date=assess_date,
-        age_months_at_assessment=age_months,
-        height_cm=payload.height_cm,
-        weight_kg=payload.weight_kg,
-        muac_cm=payload.muac_cm,
-        caregiver_notes=payload.notes.strip() if payload.notes and payload.notes.strip() else None,
-        photo_path=child.photo_path,
-        ai_status="pending_ai",
-        risk_status="Pending AI",
-    )
-    db.add(assessment)
-
-    child.latest_height_cm = payload.height_cm
-    child.latest_weight_kg = payload.weight_kg
-    if payload.muac_cm is not None:
-        child.latest_muac_cm = payload.muac_cm
-    child.latest_assessment_date = assess_date
-    if child.latest_risk_status not in ("Low Risk", "Moderate Risk", "High Risk"):
-        child.latest_risk_status = "Pending AI"
-
+    ga = _get_group_assessment(db, assessment_code)
+    db.delete(ga)
     db.commit()
-    db.refresh(assessment)
+    return {"message": f"Group assessment {assessment_code} deleted."}
 
-    ai_result = ai_service.trigger_assessment_analysis(assessment)
-    return {
-        "assessment": serialize_assessment(assessment),
-        "aiResult": ai_result,
-    }
+
+@router.post("/assessments/predict", status_code=status.HTTP_201_CREATED)
+def predict_admin_group(
+    payload: GroupPredictionRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    ga = run_and_store_group_prediction(db, current_admin, payload)
+    return {"assessment": serialize_group_assessment(ga)}
+
+
+@router.post("/assessments/predict-csv", status_code=status.HTTP_201_CREATED)
+async def predict_admin_csv(
+    file: UploadFile = File(...),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .csv file.")
+    raw = await file.read()
+    try:
+        df = pd.read_csv(io.BytesIO(raw))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to parse CSV file.")
+    if df.empty:
+        raise HTTPException(status_code=400, detail="Uploaded CSV file is empty.")
+
+    created = []
+    for idx, row in df.head(50).iterrows():
+        row_dict = row.to_dict()
+        group_name = str(row_dict.get("District Names") or f"CSV Group {idx + 1}").strip()
+        state_name = str(row_dict.get("State/UT") or "CSV Upload").strip()
+        payload = GroupPredictionRequest(
+            group_name=group_name,
+            state_name=state_name,
+            district_name=group_name,
+            indicators=row_dict,
+            notes="Admin CSV batch prediction",
+        )
+        ga = run_and_store_group_prediction(db, current_admin, payload)
+        created.append(serialize_group_assessment(ga))
+
+    return {"items": created, "count": len(created)}
 
 
 @router.get("/predictions")
@@ -499,16 +347,13 @@ def list_admin_predictions(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Assessment).options(
-        joinedload(Assessment.child), joinedload(Assessment.prediction)
-    )
+    query = db.query(GroupAssessment).options(joinedload(GroupAssessment.district))
     if risk_status and risk_status != "All":
-        query = query.filter(Assessment.risk_status == risk_status)
-
-    items = query.order_by(Assessment.assessment_date.desc(), Assessment.id.desc()).all()
+        query = query.filter(GroupAssessment.risk_status == risk_status)
+    items = query.order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc()).all()
     return {
-        "items": [serialize_assessment(a) for a in items],
-        "aiStatus": ai_service.get_status(db),
+        "items": [serialize_group_assessment(a) for a in items],
+        "aiStatus": ai_service.get_status(),
     }
 
 
@@ -523,11 +368,7 @@ def list_admin_alerts(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = (
-        db.query(EarlyWarningAlert)
-        .join(Child, EarlyWarningAlert.child_id == Child.id)
-        .options(joinedload(EarlyWarningAlert.child))
-    )
+    query = db.query(EarlyWarningAlert).options(joinedload(EarlyWarningAlert.group_assessment))
     if risk_category and risk_category != "All":
         query = query.filter(EarlyWarningAlert.risk_category == risk_category)
     if status_filter and status_filter != "All":
@@ -539,8 +380,8 @@ def list_admin_alerts(
     if search and search.strip():
         like = f"%{search.strip()}%"
         query = query.filter(
-            (Child.full_name.ilike(like))
-            | (Child.child_code.ilike(like))
+            (EarlyWarningAlert.group_name.ilike(like))
+            | (EarlyWarningAlert.state_name.ilike(like))
             | (EarlyWarningAlert.reason.ilike(like))
         )
 
@@ -558,22 +399,13 @@ def create_admin_alert(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    child = _get_child_by_code(db, payload.child_id)
-    assessment = None
-    if payload.assessment_id:
-        assessment = (
-            db.query(Assessment)
-            .filter(
-                Assessment.assessment_code == payload.assessment_id,
-                Assessment.child_id == child.id,
-            )
-            .first()
-        )
-
+    ga = _get_group_assessment(db, payload.group_assessment_id)
     alert = EarlyWarningAlert(
         alert_code=generate_code(db, EarlyWarningAlert, "alert_code", "ALT"),
-        child_id=child.id,
-        assessment_id=assessment.id if assessment else None,
+        group_assessment_id=ga.id,
+        district_id=ga.district_id,
+        group_name=ga.group_name,
+        state_name=ga.state_name,
         alert_date=payload.alert_date or date.today(),
         risk_category=payload.risk_category,
         reason=payload.reason.strip(),
@@ -595,7 +427,7 @@ def review_admin_alert(
 ):
     alert = (
         db.query(EarlyWarningAlert)
-        .options(joinedload(EarlyWarningAlert.child))
+        .options(joinedload(EarlyWarningAlert.group_assessment))
         .filter(EarlyWarningAlert.alert_code == alert_code)
         .first()
     )
@@ -645,21 +477,19 @@ def update_diet_guideline(
     guideline = db.query(NutritionGuideline).filter(NutritionGuideline.id == guideline_id).first()
     if not guideline:
         raise HTTPException(status_code=404, detail="Nutrition guideline not found.")
-
-    for field, attr in [
-        ("title", "title"),
-        ("category", "category"),
-        ("target_risk_level", "target_risk_level"),
-        ("age_group_label", "age_group_label"),
-        ("summary", "summary"),
-        ("indian_diet_examples", "indian_diet_examples"),
-        ("clinical_disclaimer", "clinical_disclaimer"),
-        ("is_active", "is_active"),
+    for field in [
+        "title",
+        "category",
+        "target_risk_level",
+        "age_group_label",
+        "summary",
+        "indian_diet_examples",
+        "clinical_disclaimer",
+        "is_active",
     ]:
         val = getattr(payload, field)
         if val is not None:
-            setattr(guideline, attr, val.strip() if isinstance(val, str) else val)
-
+            setattr(guideline, field, val.strip() if isinstance(val, str) else val)
     db.commit()
     db.refresh(guideline)
     return {"guideline": serialize_guideline(guideline)}
@@ -681,49 +511,55 @@ def delete_diet_guideline(
 
 @router.get("/diet-plans")
 def list_admin_diet_plans(
-    child_id: Optional[str] = Query(default=None),
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = db.query(ChildDietPlan).options(joinedload(ChildDietPlan.child))
-    if child_id:
-        child = _get_child_by_code(db, child_id)
-        query = query.filter(ChildDietPlan.child_id == child.id)
-    plans = query.order_by(ChildDietPlan.created_at.desc()).all()
-    return {"items": [serialize_diet_plan(p) for p in plans]}
+    guidelines_map = {g.id: g for g in db.query(NutritionGuideline).all()}
+    plans = (
+        db.query(GroupDietPlan)
+        .options(joinedload(GroupDietPlan.group_assessment))
+        .order_by(GroupDietPlan.created_at.desc())
+        .all()
+    )
+    return {"items": [serialize_diet_plan(p, guidelines_map) for p in plans]}
 
 
 @router.post("/diet-plans", status_code=status.HTTP_201_CREATED)
 def create_admin_diet_plan(
-    payload: ChildDietPlanCreateRequest,
+    payload: GroupDietPlanCreateRequest,
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    child = _get_child_by_code(db, payload.child_id)
-    assessment = None
-    if payload.assessment_id:
-        assessment = (
-            db.query(Assessment)
-            .filter(
-                Assessment.assessment_code == payload.assessment_id,
-                Assessment.child_id == child.id,
-            )
-            .first()
+    ga = _get_group_assessment(db, payload.group_assessment_id)
+    guidelines_map = {g.id: g for g in db.query(NutritionGuideline).all()}
+    valid_ids = [gid for gid in payload.guideline_ids if gid in guidelines_map]
+
+    if (
+        not valid_ids
+        and not payload.protein_guidance
+        and not payload.micronutrient_guidance
+        and not payload.meal_frequency_guidance
+        and not payload.custom_notes
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Please select at least one Community Nutrition Guideline or add notes.",
         )
-    plan = ChildDietPlan(
-        child_id=child.id,
-        assessment_id=assessment.id if assessment else None,
-        source="clinician",
+
+    plan = GroupDietPlan(
+        group_assessment_id=ga.id,
+        group_name=ga.group_name,
+        guideline_ids=valid_ids,
         protein_guidance=payload.protein_guidance,
         micronutrient_guidance=payload.micronutrient_guidance,
         meal_frequency_guidance=payload.meal_frequency_guidance,
-        custom_notes=payload.custom_notes,
+        custom_notes=payload.custom_notes.strip() if payload.custom_notes else None,
         created_by_user_id=current_admin.id,
     )
     db.add(plan)
     db.commit()
     db.refresh(plan)
-    return {"dietPlan": serialize_diet_plan(plan)}
+    return {"dietPlan": serialize_diet_plan(plan, guidelines_map)}
 
 
 @router.post("/specialists", status_code=status.HTTP_201_CREATED)
@@ -755,7 +591,7 @@ def list_admin_referrals(
 ):
     refs = (
         db.query(SpecialistReferral)
-        .options(joinedload(SpecialistReferral.child), joinedload(SpecialistReferral.specialist))
+        .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
         .order_by(SpecialistReferral.created_at.desc())
         .all()
     )
@@ -768,22 +604,12 @@ def create_admin_referral(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    child = _get_child_by_code(db, payload.child_id)
-    assessment = None
-    if payload.assessment_id:
-        assessment = (
-            db.query(Assessment)
-            .filter(
-                Assessment.assessment_code == payload.assessment_id,
-                Assessment.child_id == child.id,
-            )
-            .first()
-        )
+    ga = _get_group_assessment(db, payload.group_assessment_id)
     ref = SpecialistReferral(
         referral_code=generate_code(db, SpecialistReferral, "referral_code", "REF"),
-        child_id=child.id,
-        assessment_id=assessment.id if assessment else None,
+        group_assessment_id=ga.id,
         specialist_id=payload.specialist_id,
+        group_name=ga.group_name,
         priority=payload.priority,
         reason=payload.reason.strip(),
         recommended_timeframe=payload.recommended_timeframe.strip() if payload.recommended_timeframe else None,
@@ -805,7 +631,7 @@ def update_admin_referral_status(
 ):
     ref = (
         db.query(SpecialistReferral)
-        .options(joinedload(SpecialistReferral.child), joinedload(SpecialistReferral.specialist))
+        .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
         .filter(SpecialistReferral.referral_code == referral_code)
         .first()
     )
@@ -823,49 +649,28 @@ def _compute_report_summary(
     date_from: Optional[date],
     date_to: Optional[date],
 ) -> dict:
-    child_query = db.query(Child)
-    assess_query = db.query(Assessment).join(Child, Assessment.child_id == Child.id).options(
-        joinedload(Assessment.child), joinedload(Assessment.prediction)
-    )
+    assess_query = db.query(GroupAssessment).options(joinedload(GroupAssessment.district))
     alert_query = db.query(EarlyWarningAlert)
 
     if risk_status and risk_status != "All":
-        child_query = child_query.filter(Child.latest_risk_status == risk_status)
-        assess_query = assess_query.filter(Assessment.risk_status == risk_status)
-        if risk_status in ("Low Risk", "Moderate Risk", "High Risk"):
-            alert_query = alert_query.filter(EarlyWarningAlert.risk_category == risk_status)
-
+        assess_query = assess_query.filter(GroupAssessment.risk_status == risk_status)
+        alert_query = alert_query.filter(EarlyWarningAlert.risk_category == risk_status)
     if date_from:
-        assess_query = assess_query.filter(Assessment.assessment_date >= date_from)
+        assess_query = assess_query.filter(GroupAssessment.assessment_date >= date_from)
         alert_query = alert_query.filter(EarlyWarningAlert.alert_date >= date_from)
     if date_to:
-        assess_query = assess_query.filter(Assessment.assessment_date <= date_to)
+        assess_query = assess_query.filter(GroupAssessment.assessment_date <= date_to)
         alert_query = alert_query.filter(EarlyWarningAlert.alert_date <= date_to)
 
-    children = child_query.all()
-    assessments = assess_query.order_by(Assessment.assessment_date.desc(), Assessment.id.desc()).all()
+    assessments = assess_query.order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc()).all()
     alerts = alert_query.all()
 
-    risk_breakdown = {
-        "Low Risk": sum(1 for c in children if c.latest_risk_status == "Low Risk"),
-        "Moderate Risk": sum(1 for c in children if c.latest_risk_status == "Moderate Risk"),
-        "High Risk": sum(1 for c in children if c.latest_risk_status == "High Risk"),
-        "Pending AI": sum(1 for c in children if c.latest_risk_status == "Pending AI"),
-    }
-    gender_breakdown = {
-        "Male": sum(1 for c in children if c.gender == "Male"),
-        "Female": sum(1 for c in children if c.gender == "Female"),
-        "Other": sum(1 for c in children if c.gender == "Other"),
-    }
-
     return {
-        "totalChildren": len(children),
+        "totalDistricts": db.query(District).count(),
         "totalAssessments": len(assessments),
         "totalAlerts": len(alerts),
         "pendingAlerts": sum(1 for a in alerts if a.status == "Pending Review"),
-        "riskBreakdown": risk_breakdown,
-        "genderBreakdown": gender_breakdown,
-        "assessments": [serialize_assessment(a) for a in assessments],
+        "assessments": [serialize_group_assessment(a) for a in assessments],
     }
 
 
@@ -880,7 +685,7 @@ def get_report_summary(
     summary = _compute_report_summary(db, risk_status, date_from, date_to)
     return {
         "summary": summary,
-        "aiStatus": ai_service.get_status(db),
+        "aiStatus": ai_service.get_status(),
     }
 
 
@@ -899,15 +704,7 @@ def save_generated_report(
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    summary = _compute_report_summary(
-        db, payload.risk_status, payload.date_from, payload.date_to
-    )
-    compact_summary = {
-        "totalAlerts": summary["totalAlerts"],
-        "pendingAlerts": summary["pendingAlerts"],
-        "riskBreakdown": summary["riskBreakdown"],
-        "genderBreakdown": summary["genderBreakdown"],
-    }
+    summary = _compute_report_summary(db, payload.risk_status, payload.date_from, payload.date_to)
     report = GeneratedReport(
         report_code=generate_code(db, GeneratedReport, "report_code", "RPT"),
         generated_by_user_id=current_admin.id,
@@ -915,9 +712,12 @@ def save_generated_report(
         filter_risk_status=payload.risk_status or "All",
         date_from=payload.date_from,
         date_to=payload.date_to,
-        total_children_count=summary["totalChildren"],
+        total_groups_count=summary["totalDistricts"],
         total_assessments_count=summary["totalAssessments"],
-        summary_json=compact_summary,
+        summary_json={
+            "totalAlerts": summary["totalAlerts"],
+            "pendingAlerts": summary["pendingAlerts"],
+        },
     )
     db.add(report)
     db.commit()
@@ -939,48 +739,125 @@ def export_report_csv(
     writer.writerow(
         [
             "Assessment ID",
-            "Child ID",
-            "Child Name",
-            "Gender",
-            "Age (Months)",
+            "Group Name",
+            "State",
+            "District",
             "Assessment Date",
-            "Height (cm)",
-            "Weight (kg)",
-            "MUAC (cm)",
-            "AI Status",
+            "Stunting (%)",
+            "Wasting (%)",
+            "Underweight (%)",
             "Risk Status",
-            "WFA Z-Score",
-            "HFA Z-Score",
-            "WFH Z-Score",
-            "BAZ Z-Score",
+            "Model Version",
         ]
     )
     for row in summary["assessments"]:
-        pred = row.get("prediction") or {}
         writer.writerow(
             [
                 row["id"],
-                row["childId"],
-                row["childName"],
-                row["gender"],
-                row["ageMonths"],
+                row["groupName"],
+                row["stateName"],
+                row["districtName"],
                 row["assessmentDate"],
-                row["heightCm"],
-                row["weightKg"],
-                row["muacCm"] if row["muacCm"] is not None else "",
-                row["aiStatus"],
+                row["stuntingPct"],
+                row["wastingPct"],
+                row["underweightPct"],
                 row["riskStatus"],
-                pred.get("wfaZScore", ""),
-                pred.get("hfaZScore", ""),
-                pred.get("wfhZScore", ""),
-                pred.get("bazZScore", ""),
+                row["modelVersion"],
             ]
         )
-
     output.seek(0)
-    filename = f"nutriguard-report-{date.today().isoformat()}.csv"
+    filename = f"nutriguard-group-report-{date.today().isoformat()}.csv"
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/notifications")
+def list_admin_notifications(
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    items = (
+        db.query(CoordinatorNotification)
+        .order_by(CoordinatorNotification.created_at.desc(), CoordinatorNotification.id.desc())
+        .all()
+    )
+    coordinators = (
+        db.query(User)
+        .filter(User.role == "parent", User.assigned_state.isnot(None), User.assigned_district.isnot(None))
+        .all()
+    )
+    regions = sorted(
+        {(c.assigned_state, c.assigned_district) for c in coordinators if c.assigned_state and c.assigned_district}
+    )
+    return {
+        "items": [serialize_notification(n) for n in items],
+        "coordinatorRegions": [{"stateName": s, "districtName": d} for s, d in regions],
+    }
+
+
+@router.post("/notifications", status_code=status.HTTP_201_CREATED)
+def create_admin_notification(
+    payload: CoordinatorNotificationCreateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target_state = payload.target_state.strip() if payload.target_state and payload.target_state.strip() else None
+    target_district = payload.target_district.strip() if payload.target_district and payload.target_district.strip() else None
+    notif = CoordinatorNotification(
+        notification_code=generate_code(db, CoordinatorNotification, "notification_code", "NTF"),
+        title=payload.title.strip(),
+        message=payload.message.strip(),
+        target_state=target_state,
+        target_district=target_district,
+        priority=payload.priority,
+        status="Pending",
+        sent_by_user_id=current_admin.id,
+    )
+    db.add(notif)
+    db.commit()
+    db.refresh(notif)
+    return {"notification": serialize_notification(notif)}
+
+
+@router.delete("/notifications/{notification_code}")
+def delete_admin_notification(
+    notification_code: str,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    notif = (
+        db.query(CoordinatorNotification)
+        .filter(CoordinatorNotification.notification_code == notification_code)
+        .first()
+    )
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    db.delete(notif)
+    db.commit()
+    return {"message": "Notification deleted."}
+
+
+@router.patch("/groups/{assessment_code}/status")
+def update_group_admin_status(
+    assessment_code: str,
+    payload: WorkflowStatusUpdateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    ga = _get_group_assessment(db, assessment_code)
+    now = datetime.utcnow()
+    ga.admin_status = payload.status
+    if payload.status == "Received" and not ga.admin_received_at:
+        ga.admin_received_at = now
+    elif payload.status == "Evaluated":
+        if not ga.admin_received_at:
+            ga.admin_received_at = now
+        ga.admin_evaluated_at = now
+    if payload.notes is not None:
+        ga.admin_review_notes = payload.notes.strip() or None
+    db.commit()
+    db.refresh(ga)
+    return {"assessment": serialize_group_assessment(ga)}

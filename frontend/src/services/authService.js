@@ -25,13 +25,22 @@ export function persistSession(session) {
   localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
 }
 
-export async function registerParent({ fullName, email, phone = '', password }) {
+export async function registerParent({
+  fullName,
+  email,
+  phone = '',
+  password,
+  stateName,
+  districtName,
+}) {
   try {
     const response = await apiClient.post('/api/auth/parent/register', {
       full_name: fullName.trim(),
       email: email.trim().toLowerCase(),
       phone: phone.trim(),
       password,
+      state_name: stateName,
+      district_name: districtName,
     });
     const session = {
       user: { ...response.data.user, role: ROLES.PARENT },

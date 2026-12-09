@@ -9,68 +9,50 @@ export async function getAdminDashboard() {
   }
 }
 
-export async function getAdminChildren(params = {}) {
+export async function getAdminGroups(params = {}) {
   try {
-    const res = await apiClient.get('/api/admin/children', { params });
+    const res = await apiClient.get('/api/admin/groups', { params });
     return res.data.items || [];
   } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to load children records.'));
+    throw new Error(extractApiError(err, 'Failed to load group assessments.'));
   }
 }
 
-export async function createAdminChild(formData) {
+export async function getAdminGroupDetail(code) {
   try {
-    const res = await apiClient.post('/api/admin/children', formData, {
+    const res = await apiClient.get(`/api/admin/groups/${encodeURIComponent(code)}`);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load group detail.'));
+  }
+}
+
+export async function deleteAdminGroup(code) {
+  try {
+    const res = await apiClient.delete(`/api/admin/groups/${encodeURIComponent(code)}`);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to delete group assessment.'));
+  }
+}
+
+export async function predictAdminGroup(payload) {
+  try {
+    const res = await apiClient.post('/api/admin/assessments/predict', payload);
+    return res.data.assessment;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to run group prediction.'));
+  }
+}
+
+export async function predictAdminCsv(formData) {
+  try {
+    const res = await apiClient.post('/api/admin/assessments/predict-csv', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
-    return res.data.child;
-  } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to register child.'));
-  }
-}
-
-export async function getAdminChildDetail(childId) {
-  try {
-    const res = await apiClient.get(`/api/admin/children/${encodeURIComponent(childId)}`);
     return res.data;
   } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to load child profile.'));
-  }
-}
-
-export async function updateAdminChild(childId, payload) {
-  try {
-    const res = await apiClient.put(`/api/admin/children/${encodeURIComponent(childId)}`, payload);
-    return res.data.child;
-  } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to update child record.'));
-  }
-}
-
-export async function deleteAdminChild(childId) {
-  try {
-    const res = await apiClient.delete(`/api/admin/children/${encodeURIComponent(childId)}`);
-    return res.data;
-  } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to delete child record.'));
-  }
-}
-
-export async function getAdminAssessments(params = {}) {
-  try {
-    const res = await apiClient.get('/api/admin/assessments', { params });
-    return res.data;
-  } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to load assessments.'));
-  }
-}
-
-export async function createAdminAssessment(payload) {
-  try {
-    const res = await apiClient.post('/api/admin/assessments', payload);
-    return res.data;
-  } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to submit assessment.'));
+    throw new Error(extractApiError(err, 'Failed to process CSV predictions.'));
   }
 }
 
@@ -137,14 +119,12 @@ export async function deleteDietGuideline(id) {
   }
 }
 
-export async function getAdminDietPlans(childId = '') {
+export async function getAdminDietPlans() {
   try {
-    const res = await apiClient.get('/api/admin/diet-plans', {
-      params: childId ? { child_id: childId } : {},
-    });
+    const res = await apiClient.get('/api/admin/diet-plans');
     return res.data.items || [];
   } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to load diet plans.'));
+    throw new Error(extractApiError(err, 'Failed to load group diet plans.'));
   }
 }
 
@@ -153,7 +133,7 @@ export async function createAdminDietPlan(payload) {
     const res = await apiClient.post('/api/admin/diet-plans', payload);
     return res.data.dietPlan;
   } catch (err) {
-    throw new Error(extractApiError(err, 'Failed to create child diet plan.'));
+    throw new Error(extractApiError(err, 'Failed to create group diet plan.'));
   }
 }
 
@@ -229,12 +209,51 @@ export async function downloadReportCsv(params = {}) {
     const url = window.URL.createObjectURL(new Blob([res.data]));
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `nutriguard-report-${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `nutriguard-group-report-${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.URL.revokeObjectURL(url);
   } catch (err) {
     throw new Error(extractApiError(err, 'Failed to export CSV report.'));
+  }
+}
+
+export async function getAdminNotifications() {
+  try {
+    const res = await apiClient.get('/api/admin/notifications');
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load notifications.'));
+  }
+}
+
+export async function createAdminNotification(payload) {
+  try {
+    const res = await apiClient.post('/api/admin/notifications', payload);
+    return res.data.notification;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to send notification.'));
+  }
+}
+
+export async function deleteAdminNotification(notificationCode) {
+  try {
+    const res = await apiClient.delete(`/api/admin/notifications/${encodeURIComponent(notificationCode)}`);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to delete notification.'));
+  }
+}
+
+export async function updateGroupAdminStatus(assessmentCode, status, notes = null) {
+  try {
+    const res = await apiClient.patch(
+      `/api/admin/groups/${encodeURIComponent(assessmentCode)}/status`,
+      { status, notes }
+    );
+    return res.data.assessment;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to update assessment review status.'));
   }
 }

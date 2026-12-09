@@ -1,404 +1,388 @@
-from datetime import date
+from datetime import date, datetime
+import io
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+import pandas as pd
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.dependencies import require_parent
 from app.models import (
-    Assessment,
-    Child,
-    ChildDietPlan,
+    CoordinatorNotification,
+    District,
+    EarlyWarningAlert,
+    GroupAssessment,
+    GroupDietPlan,
     NutritionGuideline,
     Specialist,
     SpecialistReferral,
     User,
 )
-from app.schemas import AssessmentCreateRequest, ChildUpdateRequest
+from app.schemas import (
+    CoordinatorNotificationReportRequest,
+    GroupPredictionRequest,
+    WorkflowStatusUpdateRequest,
+)
 from app.services.ai_service import ai_service
-from app.services.code_generator import compute_age_months, generate_code
-from app.services.file_storage import delete_uploaded_file, save_child_photo
+from app.services.code_generator import generate_code
 from app.services.serializers import (
-    serialize_assessment,
-    serialize_child,
+    serialize_alert,
     serialize_diet_plan,
+    serialize_group_assessment,
     serialize_guideline,
+    serialize_notification,
     serialize_referral,
     serialize_specialist,
 )
 
-router = APIRouter(prefix="/api/parent", tags=["Parent Portal"])
+router = APIRouter(prefix="/api/parent", tags=["Coordinator / Regional Portal"])
 
 
-def _get_owned_child(db: Session, parent: User, child_code: str) -> Child:
-    child = (
-        db.query(Child)
-        .filter(Child.child_code == child_code, Child.parent_id == parent.id)
-        .first()
-    )
-    if not child:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Child record not found under your parent account.",
+def _get_guidelines_map(db: Session) -> dict[int, NutritionGuideline]:
+    return {g.id: g for g in db.query(NutritionGuideline).all()}
+
+
+def _scoped_assessments_query(db: Session, user: User):
+    query = db.query(GroupAssessment).options(joinedload(GroupAssessment.district))
+    if user.assigned_state and user.assigned_district:
+        return query.filter(
+            GroupAssessment.state_name == user.assigned_state,
+            GroupAssessment.district_name == user.assigned_district,
         )
-    return child
+    return query.filter(GroupAssessment.submitted_by_user_id == user.id)
+
+
+def run_and_store_group_prediction(
+    db: Session,
+    user: User,
+    payload: GroupPredictionRequest,
+) -> GroupAssessment:
+    district = None
+    merged_indicators = dict(ai_service.get_medians())
+
+    if payload.district_code:
+        district = (
+            db.query(District)
+            .filter(District.district_code == payload.district_code)
+            .first()
+        )
+        if not district:
+            raise HTTPException(status_code=404, detail="Selected district not found.")
+        if isinstance(district.indicators_json, dict):
+            merged_indicators.update(district.indicators_json)
+
+    for k, v in (payload.indicators or {}).items():
+        if v is not None and v != "":
+            merged_indicators[k] = v
+
+    pred = ai_service.predict(merged_indicators)
+    assess_date = payload.assessment_date or date.today()
+    sample_hh = merged_indicators.get("Number of Households surveyed")
+
+    state_name = district.state_name if district else payload.state_name.strip()
+    district_name = district.district_name if district else payload.district_name.strip()
+
+    # Enforce coordinator state/district scope if submitting as coordinator
+    if user.role == "parent" and user.assigned_state and user.assigned_district:
+        state_name = user.assigned_state
+        district_name = user.assigned_district
+        if not district:
+            district = (
+                db.query(District)
+                .filter(
+                    District.state_name == state_name,
+                    District.district_name == district_name,
+                )
+                .first()
+            )
+
+    ga = GroupAssessment(
+        assessment_code=generate_code(db, GroupAssessment, "assessment_code", "GRP"),
+        district_id=district.id if district else None,
+        submitted_by_user_id=user.id,
+        group_name=payload.group_name.strip(),
+        state_name=state_name,
+        district_name=district_name,
+        assessment_date=assess_date,
+        sample_households=int(float(sample_hh)) if sample_hh is not None else None,
+        stunting_pct=pred["stuntingPct"],
+        wasting_pct=pred["wastingPct"],
+        underweight_pct=pred["underweightPct"],
+        risk_status=pred["riskStatus"],
+        model_version=pred["modelVersion"],
+        contributing_factors=pred["contributingFactors"],
+        explanation=pred["explanation"],
+        recommended_followup=pred["recommendedFollowup"],
+        input_indicators_json=pred["resolvedIndicators"],
+        notes=payload.notes.strip() if payload.notes and payload.notes.strip() else None,
+    )
+    db.add(ga)
+    db.flush()
+
+    if district:
+        district.latest_risk_status = pred["riskStatus"]
+
+    if pred["riskStatus"] in ("Moderate Risk", "High Risk"):
+        alert = EarlyWarningAlert(
+            alert_code=generate_code(db, EarlyWarningAlert, "alert_code", "ALT"),
+            group_assessment_id=ga.id,
+            district_id=district.id if district else None,
+            group_name=ga.group_name,
+            state_name=ga.state_name,
+            alert_date=assess_date,
+            risk_category=pred["riskStatus"],
+            reason=pred["explanation"],
+            recommended_action=pred["recommendedFollowup"],
+            status="Pending Review",
+        )
+        db.add(alert)
+
+    db.commit()
+    db.refresh(ga)
+    return ga
 
 
 @router.get("/dashboard")
-def get_parent_dashboard(
+def get_coordinator_dashboard(
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    children = (
-        db.query(Child)
-        .filter(Child.parent_id == current_user.id)
-        .order_by(Child.created_at.desc())
+    assessments = (
+        _scoped_assessments_query(db, current_user)
+        .order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc())
         .all()
     )
-    child_ids = [c.id for c in children]
+    assessment_ids = [a.id for a in assessments]
 
-    assessments = []
     referrals_count = 0
     diet_plans_count = 0
-    if child_ids:
-        assessments = (
-            db.query(Assessment)
-            .options(joinedload(Assessment.prediction), joinedload(Assessment.child))
-            .filter(Assessment.child_id.in_(child_ids))
-            .order_by(Assessment.assessment_date.desc(), Assessment.id.desc())
-            .limit(10)
-            .all()
-        )
+    if assessment_ids:
         referrals_count = (
             db.query(SpecialistReferral)
             .filter(
-                SpecialistReferral.child_id.in_(child_ids),
+                SpecialistReferral.group_assessment_id.in_(assessment_ids),
                 SpecialistReferral.status.in_(["Pending", "Scheduled"]),
             )
             .count()
         )
         diet_plans_count = (
-            db.query(ChildDietPlan)
-            .filter(ChildDietPlan.child_id.in_(child_ids))
+            db.query(GroupDietPlan)
+            .filter(GroupDietPlan.group_assessment_id.in_(assessment_ids))
             .count()
         )
 
+    high_risk = sum(1 for a in assessments if a.risk_status == "High Risk")
+    moderate_risk = sum(1 for a in assessments if a.risk_status == "Moderate Risk")
+
     return {
-        "children": [serialize_child(c) for c in children],
-        "assessments": [serialize_assessment(a) for a in assessments],
+        "assessments": [serialize_group_assessment(a) for a in assessments[:10]],
         "stats": {
-            "totalChildren": len(children),
             "totalAssessments": len(assessments),
+            "highRiskCount": high_risk,
+            "moderateRiskCount": moderate_risk,
             "activeReferrals": referrals_count,
             "dietPlansCount": diet_plans_count,
         },
-        "aiStatus": ai_service.get_status(db),
+        "aiStatus": ai_service.get_status(),
     }
 
 
-@router.get("/children")
-def list_parent_children(
+@router.get("/assessments")
+def list_coordinator_assessments(
     search: Optional[str] = Query(default=None),
+    risk_status: Optional[str] = Query(default=None),
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Child).filter(Child.parent_id == current_user.id)
+    query = _scoped_assessments_query(db, current_user)
+    if risk_status and risk_status != "All":
+        query = query.filter(GroupAssessment.risk_status == risk_status)
     if search and search.strip():
         like = f"%{search.strip()}%"
         query = query.filter(
-            (Child.full_name.ilike(like)) | (Child.child_code.ilike(like))
+            (GroupAssessment.group_name.ilike(like))
+            | (GroupAssessment.district_name.ilike(like))
+            | (GroupAssessment.state_name.ilike(like))
+            | (GroupAssessment.assessment_code.ilike(like))
         )
-    children = query.order_by(Child.created_at.desc()).all()
-    return {"items": [serialize_child(c) for c in children]}
+    items = query.order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc()).all()
+    return {"items": [serialize_group_assessment(a) for a in items]}
 
 
-@router.post("/children", status_code=status.HTTP_201_CREATED)
-async def register_parent_child(
-    name: str = Form(..., min_length=2, max_length=150),
-    gender: str = Form(...),
-    height_cm: float = Form(...),
-    weight_kg: float = Form(...),
-    dob: Optional[str] = Form(default=None),
-    age_months: Optional[int] = Form(default=None),
-    muac_cm: Optional[float] = Form(default=None),
-    notes: Optional[str] = Form(default=None),
-    photo: Optional[UploadFile] = File(default=None),
+@router.get("/assessments/{assessment_code}")
+def get_coordinator_assessment_detail(
+    assessment_code: str,
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    if gender not in ("Male", "Female", "Other"):
-        raise HTTPException(status_code=400, detail="Gender must be Male, Female, or Other.")
-    if height_cm < 30 or height_cm > 220:
-        raise HTTPException(status_code=400, detail="Height must be between 30 and 220 cm.")
-    if weight_kg < 1 or weight_kg > 150:
-        raise HTTPException(status_code=400, detail="Weight must be between 1 and 150 kg.")
-    if muac_cm is not None and (muac_cm < 5 or muac_cm > 50):
-        raise HTTPException(status_code=400, detail="MUAC must be between 5 and 50 cm.")
-
-    parsed_dob = None
-    if dob and dob.strip():
-        try:
-            parsed_dob = date.fromisoformat(dob.strip())
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid date of birth format (YYYY-MM-DD).")
-
-    computed_months = compute_age_months(parsed_dob, age_months)
-    if computed_months is None:
-        raise HTTPException(status_code=400, detail="Either Date of Birth or Age in Months is required.")
-
-    photo_path = await save_child_photo(photo)
-
-    child = Child(
-        child_code=generate_code(db, Child, "child_code", "CH"),
-        parent_id=current_user.id,
-        registered_by_user_id=current_user.id,
-        full_name=name.strip(),
-        date_of_birth=parsed_dob,
-        age_months=computed_months,
-        gender=gender,
-        guardian_name=current_user.full_name,
-        guardian_phone=current_user.phone,
-        photo_path=photo_path,
-        latest_height_cm=height_cm,
-        latest_weight_kg=weight_kg,
-        latest_muac_cm=muac_cm,
-        latest_risk_status="Pending AI",
-        notes=notes.strip() if notes and notes.strip() else None,
+    ga = (
+        _scoped_assessments_query(db, current_user)
+        .filter(GroupAssessment.assessment_code == assessment_code)
+        .first()
     )
-    db.add(child)
-    db.commit()
-    db.refresh(child)
-    return {"child": serialize_child(child)}
+    if not ga:
+        raise HTTPException(
+            status_code=404,
+            detail="Group assessment not found for your assigned State and District.",
+        )
 
-
-@router.get("/children/{child_code}")
-def get_parent_child_detail(
-    child_code: str,
-    current_user: User = Depends(require_parent),
-    db: Session = Depends(get_db),
-):
-    child = _get_owned_child(db, current_user, child_code)
-    assessments = (
-        db.query(Assessment)
-        .options(joinedload(Assessment.prediction), joinedload(Assessment.child))
-        .filter(Assessment.child_id == child.id)
-        .order_by(Assessment.assessment_date.desc(), Assessment.id.desc())
-        .all()
-    )
+    guidelines_map = _get_guidelines_map(db)
     diet_plans = (
-        db.query(ChildDietPlan)
-        .filter(ChildDietPlan.child_id == child.id)
-        .order_by(ChildDietPlan.created_at.desc())
+        db.query(GroupDietPlan)
+        .filter(GroupDietPlan.group_assessment_id == ga.id)
+        .order_by(GroupDietPlan.created_at.desc())
         .all()
     )
     referrals = (
         db.query(SpecialistReferral)
         .options(joinedload(SpecialistReferral.specialist))
-        .filter(SpecialistReferral.child_id == child.id)
+        .filter(SpecialistReferral.group_assessment_id == ga.id)
         .order_by(SpecialistReferral.created_at.desc())
         .all()
     )
 
-    growth_history = [
-        {
-            "date": a.assessment_date.isoformat(),
-            "heightCm": float(a.height_cm),
-            "weightKg": float(a.weight_kg),
-            "muacCm": float(a.muac_cm) if a.muac_cm is not None else None,
-            "assessmentCode": a.assessment_code,
-        }
-        for a in reversed(assessments)
-    ]
-
     return {
-        "child": serialize_child(child),
-        "assessments": [serialize_assessment(a) for a in assessments],
-        "dietPlans": [serialize_diet_plan(p) for p in diet_plans],
+        "assessment": serialize_group_assessment(ga, include_indicators=True),
+        "dietPlans": [serialize_diet_plan(p, guidelines_map) for p in diet_plans],
         "referrals": [serialize_referral(r) for r in referrals],
-        "growthHistory": growth_history,
     }
 
 
-@router.put("/children/{child_code}")
-def update_parent_child(
-    child_code: str,
-    payload: ChildUpdateRequest,
+@router.post("/assessments/predict", status_code=status.HTTP_201_CREATED)
+def predict_coordinator_group(
+    payload: GroupPredictionRequest,
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    child = _get_owned_child(db, current_user, child_code)
-    if payload.name is not None:
-        child.full_name = payload.name.strip()
-    if payload.dob is not None:
-        child.date_of_birth = payload.dob
-        if payload.ageMonths is None:
-            child.age_months = compute_age_months(payload.dob, None)
-    if payload.ageMonths is not None:
-        child.age_months = payload.ageMonths
-    if payload.gender is not None:
-        child.gender = payload.gender
-    if payload.heightCm is not None:
-        child.latest_height_cm = payload.heightCm
-    if payload.weightKg is not None:
-        child.latest_weight_kg = payload.weightKg
-    if payload.muacCm is not None:
-        child.latest_muac_cm = payload.muacCm
-    if payload.notes is not None:
-        child.notes = payload.notes.strip()
-
-    db.commit()
-    db.refresh(child)
-    return {"child": serialize_child(child)}
+    if (
+        current_user.assigned_state
+        and current_user.assigned_district
+        and (
+            payload.state_name.strip().lower() != current_user.assigned_state.lower()
+            or payload.district_name.strip().lower() != current_user.assigned_district.lower()
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail=f"You can only submit reports for your assigned district ({current_user.assigned_district}, {current_user.assigned_state}).",
+        )
+    ga = run_and_store_group_prediction(db, current_user, payload)
+    return {"assessment": serialize_group_assessment(ga)}
 
 
-@router.delete("/children/{child_code}")
-def delete_parent_child(
-    child_code: str,
+@router.post("/assessments/predict-csv", status_code=status.HTTP_201_CREATED)
+async def predict_coordinator_csv(
+    file: UploadFile = File(...),
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    child = _get_owned_child(db, current_user, child_code)
-    photo_path = child.photo_path
-    db.delete(child)
-    db.commit()
-    delete_uploaded_file(photo_path)
-    return {"message": "Child record deleted successfully."}
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .csv file.")
+    raw = await file.read()
+    try:
+        df = pd.read_csv(io.BytesIO(raw))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to parse CSV file.")
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="Uploaded CSV file is empty.")
+
+    created = []
+    for idx, row in df.head(50).iterrows():
+        row_dict = row.to_dict()
+        group_name = str(
+            row_dict.get("District Names")
+            or current_user.assigned_district
+            or f"CSV Group {idx + 1}"
+        ).strip()
+        state_name = current_user.assigned_state or str(row_dict.get("State/UT") or "CSV Upload").strip()
+        district_name = current_user.assigned_district or group_name
+        payload = GroupPredictionRequest(
+            group_name=group_name,
+            state_name=state_name,
+            district_name=district_name,
+            indicators=row_dict,
+            notes="Batch CSV group prediction",
+        )
+        ga = run_and_store_group_prediction(db, current_user, payload)
+        created.append(serialize_group_assessment(ga))
+
+    return {"items": created, "count": len(created)}
 
 
-@router.get("/assessments")
-def list_parent_assessments(
-    child_id: Optional[str] = Query(default=None),
+@router.delete("/assessments/{assessment_code}")
+def delete_coordinator_assessment(
+    assessment_code: str,
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    children = db.query(Child).filter(Child.parent_id == current_user.id).all()
-    child_map = {c.child_code: c for c in children}
-    if not children:
-        return {"items": []}
-
-    query = (
-        db.query(Assessment)
-        .options(joinedload(Assessment.prediction), joinedload(Assessment.child))
-        .filter(Assessment.child_id.in_([c.id for c in children]))
+    ga = (
+        _scoped_assessments_query(db, current_user)
+        .filter(GroupAssessment.assessment_code == assessment_code)
+        .first()
     )
-    if child_id:
-        target = child_map.get(child_id)
-        if not target:
-            raise HTTPException(status_code=404, detail="Child not found under your account.")
-        query = query.filter(Assessment.child_id == target.id)
-
-    assessments = query.order_by(Assessment.assessment_date.desc(), Assessment.id.desc()).all()
-    return {"items": [serialize_assessment(a) for a in assessments]}
-
-
-@router.post("/assessments", status_code=status.HTTP_201_CREATED)
-def submit_parent_assessment(
-    payload: AssessmentCreateRequest,
-    current_user: User = Depends(require_parent),
-    db: Session = Depends(get_db),
-):
-    child = _get_owned_child(db, current_user, payload.child_id)
-    assess_date = payload.assessment_date or date.today()
-    age_months = compute_age_months(child.date_of_birth, child.age_months)
-
-    assessment = Assessment(
-        assessment_code=generate_code(db, Assessment, "assessment_code", "ASM"),
-        child_id=child.id,
-        submitted_by_user_id=current_user.id,
-        assessment_date=assess_date,
-        age_months_at_assessment=age_months,
-        height_cm=payload.height_cm,
-        weight_kg=payload.weight_kg,
-        muac_cm=payload.muac_cm,
-        caregiver_notes=payload.notes.strip() if payload.notes and payload.notes.strip() else None,
-        photo_path=child.photo_path,
-        ai_status="pending_ai",
-        risk_status="Pending AI",
-    )
-    db.add(assessment)
-
-    child.latest_height_cm = payload.height_cm
-    child.latest_weight_kg = payload.weight_kg
-    if payload.muac_cm is not None:
-        child.latest_muac_cm = payload.muac_cm
-    child.latest_assessment_date = assess_date
-    if child.latest_risk_status not in ("Low Risk", "Moderate Risk", "High Risk"):
-        child.latest_risk_status = "Pending AI"
-
+    if not ga:
+        raise HTTPException(status_code=404, detail="Group assessment not found.")
+    db.delete(ga)
     db.commit()
-    db.refresh(assessment)
-
-    ai_result = ai_service.trigger_assessment_analysis(assessment)
-    return {
-        "assessment": serialize_assessment(assessment),
-        "aiResult": ai_result,
-    }
+    return {"message": "Group assessment deleted."}
 
 
 @router.get("/guidance")
-def get_parent_guidance(
-    child_id: Optional[str] = Query(default=None),
+def get_coordinator_guidance(
+    assessment_id: Optional[str] = Query(default=None),
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    children = db.query(Child).filter(Child.parent_id == current_user.id).all()
-    selected_child = None
-    if child_id:
-        selected_child = next((c for c in children if c.child_code == child_id), None)
-    elif children:
-        selected_child = children[0]
-
-    assessments = []
-    diet_plans = []
-    if selected_child:
-        assessments = (
-            db.query(Assessment)
-            .options(joinedload(Assessment.prediction), joinedload(Assessment.child))
-            .filter(Assessment.child_id == selected_child.id)
-            .order_by(Assessment.assessment_date.desc(), Assessment.id.desc())
-            .all()
-        )
-        diet_plans = (
-            db.query(ChildDietPlan)
-            .filter(ChildDietPlan.child_id == selected_child.id)
-            .order_by(ChildDietPlan.created_at.desc())
-            .all()
-        )
-
-    risk_level = (
-        selected_child.latest_risk_status
-        if selected_child and selected_child.latest_risk_status in ("Low Risk", "Moderate Risk", "High Risk")
-        else None
+    assessments = (
+        _scoped_assessments_query(db, current_user)
+        .order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc())
+        .all()
     )
-    guideline_query = db.query(NutritionGuideline).filter(NutritionGuideline.is_active == True)
-    if risk_level:
-        guideline_query = guideline_query.filter(
-            NutritionGuideline.target_risk_level.in_(["All", risk_level])
+    selected = None
+    if assessment_id:
+        selected = next((a for a in assessments if a.assessment_code == assessment_id), None)
+    elif assessments:
+        selected = assessments[0]
+
+    guidelines_map = _get_guidelines_map(db)
+    diet_plans = []
+    if selected:
+        diet_plans = (
+            db.query(GroupDietPlan)
+            .filter(GroupDietPlan.group_assessment_id == selected.id)
+            .order_by(GroupDietPlan.created_at.desc())
+            .all()
         )
-    guidelines = guideline_query.order_by(NutritionGuideline.id.asc()).all()
+
+    risk_level = selected.risk_status if selected else None
+    g_query = db.query(NutritionGuideline).filter(NutritionGuideline.is_active == True)
+    if risk_level:
+        g_query = g_query.filter(NutritionGuideline.target_risk_level.in_(["All", risk_level]))
+    guidelines = g_query.order_by(NutritionGuideline.id.asc()).all()
 
     return {
-        "children": [serialize_child(c) for c in children],
-        "selectedChild": serialize_child(selected_child) if selected_child else None,
-        "assessments": [serialize_assessment(a) for a in assessments],
-        "dietPlans": [serialize_diet_plan(p) for p in diet_plans],
+        "assessments": [serialize_group_assessment(a) for a in assessments],
+        "selectedAssessment": serialize_group_assessment(selected) if selected else None,
+        "dietPlans": [serialize_diet_plan(p, guidelines_map) for p in diet_plans],
         "guidelines": [serialize_guideline(g) for g in guidelines],
-        "aiStatus": ai_service.get_status(db),
+        "aiStatus": ai_service.get_status(),
     }
 
 
 @router.get("/referrals")
-def get_parent_referrals(
+def get_coordinator_referrals(
     current_user: User = Depends(require_parent),
     db: Session = Depends(get_db),
 ):
-    children = db.query(Child).filter(Child.parent_id == current_user.id).all()
-    child_ids = [c.id for c in children]
+    assessments = _scoped_assessments_query(db, current_user).all()
+    ids = [a.id for a in assessments]
     referrals = []
-    if child_ids:
+    if ids:
         referrals = (
             db.query(SpecialistReferral)
-            .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.child))
-            .filter(SpecialistReferral.child_id.in_(child_ids))
+            .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
+            .filter(SpecialistReferral.group_assessment_id.in_(ids))
             .order_by(SpecialistReferral.created_at.desc())
             .all()
         )
@@ -413,5 +397,243 @@ def get_parent_referrals(
     return {
         "referrals": [serialize_referral(r) for r in referrals],
         "specialists": [serialize_specialist(s) for s in specialists],
-        "aiStatus": ai_service.get_status(db),
+        "aiStatus": ai_service.get_status(),
     }
+
+
+def _scoped_notifications_query(db: Session, user: User):
+    query = db.query(CoordinatorNotification)
+    if user.assigned_state and user.assigned_district:
+        return query.filter(
+            or_(
+                and_(
+                    CoordinatorNotification.target_state.is_(None),
+                    CoordinatorNotification.target_district.is_(None),
+                ),
+                and_(
+                    CoordinatorNotification.target_state == user.assigned_state,
+                    CoordinatorNotification.target_district.is_(None),
+                ),
+                and_(
+                    CoordinatorNotification.target_state == user.assigned_state,
+                    CoordinatorNotification.target_district == user.assigned_district,
+                ),
+            )
+        )
+    return query.filter(
+        CoordinatorNotification.target_state.is_(None),
+        CoordinatorNotification.target_district.is_(None),
+    )
+
+
+@router.get("/notifications")
+def get_coordinator_notifications_hub(
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    notifications = (
+        _scoped_notifications_query(db, current_user)
+        .order_by(CoordinatorNotification.created_at.desc(), CoordinatorNotification.id.desc())
+        .all()
+    )
+
+    assessments = (
+        _scoped_assessments_query(db, current_user)
+        .order_by(GroupAssessment.assessment_date.desc(), GroupAssessment.id.desc())
+        .all()
+    )
+    ids = [a.id for a in assessments]
+    guidelines_map = _get_guidelines_map(db)
+
+    alerts = []
+    diet_plans = []
+    referrals = []
+    if ids:
+        alerts = (
+            db.query(EarlyWarningAlert)
+            .options(joinedload(EarlyWarningAlert.group_assessment))
+            .filter(EarlyWarningAlert.group_assessment_id.in_(ids))
+            .order_by(EarlyWarningAlert.alert_date.desc(), EarlyWarningAlert.id.desc())
+            .all()
+        )
+        diet_plans = (
+            db.query(GroupDietPlan)
+            .filter(GroupDietPlan.group_assessment_id.in_(ids))
+            .order_by(GroupDietPlan.created_at.desc(), GroupDietPlan.id.desc())
+            .all()
+        )
+        referrals = (
+            db.query(SpecialistReferral)
+            .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
+            .filter(SpecialistReferral.group_assessment_id.in_(ids))
+            .order_by(SpecialistReferral.created_at.desc(), SpecialistReferral.id.desc())
+            .all()
+        )
+
+    pending_notifications = sum(1 for n in notifications if n.status == "Pending")
+
+    return {
+        "notifications": [serialize_notification(n) for n in notifications],
+        "alerts": [serialize_alert(a) for a in alerts],
+        "dietPlans": [serialize_diet_plan(p, guidelines_map) for p in diet_plans],
+        "referrals": [serialize_referral(r) for r in referrals],
+        "assessments": [serialize_group_assessment(a) for a in assessments],
+        "counts": {
+            "pendingNotifications": pending_notifications,
+            "alertsCount": len(alerts),
+            "dietPlansCount": len(diet_plans),
+            "referralsCount": len(referrals),
+        },
+    }
+
+
+@router.patch("/notifications/{notification_code}/report")
+def mark_notification_reported(
+    notification_code: str,
+    payload: CoordinatorNotificationReportRequest,
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    notif = (
+        _scoped_notifications_query(db, current_user)
+        .filter(CoordinatorNotification.notification_code == notification_code)
+        .first()
+    )
+    if not notif:
+        raise HTTPException(
+            status_code=404,
+            detail="Notification not found for your assigned State and District.",
+        )
+    notif.status = "Reported"
+    notif.reported_by_user_id = current_user.id
+    notif.reported_assessment_code = (
+        payload.reported_assessment_code.strip()
+        if payload.reported_assessment_code and payload.reported_assessment_code.strip()
+        else None
+    )
+    notif.coordinator_reply = (
+        payload.coordinator_reply.strip()
+        if payload.coordinator_reply and payload.coordinator_reply.strip()
+        else None
+    )
+    notif.reported_at = datetime.utcnow()
+    db.commit()
+    db.refresh(notif)
+    return {"notification": serialize_notification(notif)}
+
+
+def _apply_coordinator_status(record, new_status: str, notes: Optional[str]):
+    now = datetime.utcnow()
+    record.coordinator_status = new_status
+    if new_status == "Received" and not record.coordinator_received_at:
+        record.coordinator_received_at = now
+    elif new_status == "Evaluated":
+        if not record.coordinator_received_at:
+            record.coordinator_received_at = now
+        record.coordinator_evaluated_at = now
+    if notes is not None:
+        record.coordinator_notes = notes.strip() or None
+
+
+@router.patch("/alerts/{alert_code}/status")
+def update_coordinator_alert_status(
+    alert_code: str,
+    payload: WorkflowStatusUpdateRequest,
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    scoped_ids = [a.id for a in _scoped_assessments_query(db, current_user).all()]
+    alert = (
+        db.query(EarlyWarningAlert)
+        .options(joinedload(EarlyWarningAlert.group_assessment))
+        .filter(
+            EarlyWarningAlert.alert_code == alert_code,
+            EarlyWarningAlert.group_assessment_id.in_(scoped_ids) if scoped_ids else False,
+        )
+        .first()
+    )
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found for your assigned State and District.")
+    _apply_coordinator_status(alert, payload.status, payload.notes)
+    alert.status = "Reviewed" if payload.status == "Received" else "Resolved"
+    alert.reviewed_by_user_id = current_user.id
+    alert.reviewed_at = datetime.utcnow()
+    db.commit()
+    db.refresh(alert)
+    return {"alert": serialize_alert(alert)}
+
+
+@router.patch("/diet-plans/{plan_id}/status")
+def update_coordinator_diet_plan_status(
+    plan_id: int,
+    payload: WorkflowStatusUpdateRequest,
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    scoped_ids = [a.id for a in _scoped_assessments_query(db, current_user).all()]
+    plan = (
+        db.query(GroupDietPlan)
+        .options(joinedload(GroupDietPlan.group_assessment))
+        .filter(
+            GroupDietPlan.id == plan_id,
+            GroupDietPlan.group_assessment_id.in_(scoped_ids) if scoped_ids else False,
+        )
+        .first()
+    )
+    if not plan:
+        raise HTTPException(status_code=404, detail="Diet plan not found for your assigned State and District.")
+    _apply_coordinator_status(plan, payload.status, payload.notes)
+    db.commit()
+    db.refresh(plan)
+    return {"dietPlan": serialize_diet_plan(plan, _get_guidelines_map(db))}
+
+
+@router.patch("/referrals/{referral_code}/status")
+def update_coordinator_referral_status(
+    referral_code: str,
+    payload: WorkflowStatusUpdateRequest,
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    scoped_ids = [a.id for a in _scoped_assessments_query(db, current_user).all()]
+    referral = (
+        db.query(SpecialistReferral)
+        .options(joinedload(SpecialistReferral.specialist), joinedload(SpecialistReferral.group_assessment))
+        .filter(
+            SpecialistReferral.referral_code == referral_code,
+            SpecialistReferral.group_assessment_id.in_(scoped_ids) if scoped_ids else False,
+        )
+        .first()
+    )
+    if not referral:
+        raise HTTPException(status_code=404, detail="Referral not found for your assigned State and District.")
+    _apply_coordinator_status(referral, payload.status, payload.notes)
+    referral.status = "Scheduled" if payload.status == "Received" else "Completed"
+    db.commit()
+    db.refresh(referral)
+    return {"referral": serialize_referral(referral)}
+
+
+@router.patch("/notifications/{notification_code}/status")
+def update_coordinator_notification_status(
+    notification_code: str,
+    payload: WorkflowStatusUpdateRequest,
+    current_user: User = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    notif = (
+        _scoped_notifications_query(db, current_user)
+        .filter(CoordinatorNotification.notification_code == notification_code)
+        .first()
+    )
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found for your assigned State and District.")
+    notif.status = payload.status
+    notif.reported_by_user_id = current_user.id
+    if payload.notes is not None:
+        notif.coordinator_reply = payload.notes.strip() or None
+    if payload.status == "Evaluated":
+        notif.reported_at = datetime.utcnow()
+    db.commit()
+    db.refresh(notif)
+    return {"notification": serialize_notification(notif)}

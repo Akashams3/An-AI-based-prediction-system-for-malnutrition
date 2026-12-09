@@ -146,7 +146,7 @@ export default function SettingsPage() {
       {savedNotice && (
         <div className="flex items-center gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-[#16A34A]">
           <CheckCircle2 className="h-4 w-4" />
-          Profile and preferences saved in MySQL.
+          Profile and preferences saved successfully.
         </div>
       )}
 
@@ -312,29 +312,23 @@ export default function SettingsPage() {
             </h3>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
             <div className="rounded-lg bg-slate-50 p-3">
-              <p className="text-xs text-slate-500">Backend Database</p>
+              <p className="text-xs text-slate-500">System Status</p>
               <p
                 className={`mt-0.5 font-semibold ${
-                  health?.database === 'connected'
+                  health?.status === 'ok'
                     ? 'text-[#16A34A]'
                     : 'text-[#DC2626]'
                 }`}
               >
-                {health?.database === 'connected'
-                  ? 'MySQL Connected'
-                  : 'Disconnected'}
+                {health?.status === 'ok'
+                  ? 'Operational'
+                  : 'Degraded'}
               </p>
             </div>
             <div className="rounded-lg bg-slate-50 p-3">
-              <p className="text-xs text-slate-500">Configured API Base URL</p>
-              <p className="mt-0.5 font-mono text-xs font-semibold text-[#1E3A8A]">
-                {import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}
-              </p>
-            </div>
-            <div className="rounded-lg bg-slate-50 p-3">
-              <p className="text-xs text-slate-500">AI Inference Module</p>
+              <p className="text-xs text-slate-500">AI Screening Engine</p>
               <p
                 className={`mt-0.5 font-semibold ${
                   aiStatus?.aiConfigured ? 'text-[#16A34A]' : 'text-[#F59E0B]'
@@ -342,7 +336,7 @@ export default function SettingsPage() {
               >
                 {aiStatus?.aiConfigured
                   ? 'Active'
-                  : `Pending Configuration (${aiStatus?.pendingAssessmentsCount ?? 0} queued)`}
+                  : 'Pending Configuration'}
               </p>
             </div>
           </div>

@@ -27,6 +27,42 @@ export async function getAiStatus() {
   }
 }
 
+export async function getDistrictStates() {
+  try {
+    const res = await apiClient.get('/api/districts/states');
+    return res.data.items || [];
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load states.'));
+  }
+}
+
+export async function getDistricts(params = {}) {
+  try {
+    const res = await apiClient.get('/api/districts', { params });
+    return res.data.items || [];
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load districts.'));
+  }
+}
+
+export async function getDistrictsPage(params = {}) {
+  try {
+    const res = await apiClient.get('/api/districts', { params });
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load districts.'));
+  }
+}
+
+export async function getDistrictDetail(districtCode) {
+  try {
+    const res = await apiClient.get(`/api/districts/${encodeURIComponent(districtCode)}`);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractApiError(err, 'Failed to load district indicators.'));
+  }
+}
+
 export async function getDietGuidelines(params = {}) {
   try {
     const res = await apiClient.get('/api/diet-guidelines', { params });

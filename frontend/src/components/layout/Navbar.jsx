@@ -12,9 +12,6 @@ import SearchBar from '../common/SearchBar';
 import { useAuth } from '../../context/AuthContext';
 import { getAdminAlerts } from '../../services/adminService';
 
-/**
- * Top navigation bar for the Admin Dashboard fetching live alerts from MySQL.
- */
 export default function Navbar({ onMenuClick }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
@@ -82,7 +79,7 @@ export default function Navbar({ onMenuClick }) {
 
         <div className="hidden lg:block">
           <h1 className="text-sm font-semibold text-[#1E3A8A]">
-            AI-Based Malnutrition Risk Prediction &amp; Early Warning System
+            AI-Based Group &amp; District Malnutrition Prediction System
           </h1>
         </div>
       </div>
@@ -93,12 +90,11 @@ export default function Navbar({ onMenuClick }) {
             value={searchQuery}
             onChange={setSearchQuery}
             onSubmit={handleSearchSubmit}
-            placeholder="Search child by name or ID..."
-            ariaLabel="Search child records"
+            placeholder="Search district or group..."
+            ariaLabel="Search group assessments"
           />
         </div>
 
-        {/* Notifications bell & popover */}
         <div className="relative" ref={dropdownRef}>
           <button
             type="button"
@@ -128,7 +124,7 @@ export default function Navbar({ onMenuClick }) {
               <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
                 {pendingAlerts.length === 0 ? (
                   <p className="py-4 text-center text-xs text-slate-500">
-                    No pending alerts in MySQL.
+                    No pending alerts right now.
                   </p>
                 ) : (
                   pendingAlerts.map((alert) => (
@@ -150,7 +146,7 @@ export default function Navbar({ onMenuClick }) {
                       />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-semibold text-slate-800">
-                          {alert.childName} ({alert.childId})
+                          {alert.groupName} ({alert.stateName})
                         </p>
                         <p className="line-clamp-2 text-[11px] text-slate-500">
                           {alert.reason}

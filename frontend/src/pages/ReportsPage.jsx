@@ -1,10 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  FileBarChart2,
-  Download,
-  Printer,
-  BookmarkPlus,
-} from 'lucide-react';
+import { FileBarChart2, Download, Printer, BookmarkPlus } from 'lucide-react';
 import {
   downloadReportCsv,
   getReportSummary,
@@ -16,9 +11,6 @@ import RiskBadge from '../components/common/RiskBadge';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import ErrorMessage from '../components/common/ErrorMessage';
 
-/**
- * Clinical Reports & Analytics page backed by MySQL queries, CSV export, and printable view.
- */
 export default function ReportsPage() {
   const [riskFilter, setRiskFilter] = useState('All');
   const [dateFrom, setDateFrom] = useState('');
@@ -59,7 +51,7 @@ export default function ReportsPage() {
     setSavingSnapshot(true);
     try {
       await saveGeneratedReport({
-        title: `Nutrition Screening Report (${riskFilter})`,
+        title: `Group Nutrition Report (${riskFilter})`,
         risk_status: riskFilter,
         date_from: dateFrom || null,
         date_to: dateTo || null,
@@ -85,20 +77,19 @@ export default function ReportsPage() {
   };
 
   const columns = [
-    { key: 'id', header: 'Assessment ID' },
-    { key: 'childId', header: 'Child ID' },
-    { key: 'childName', header: 'Child Name' },
-    { key: 'gender', header: 'Gender' },
+    { key: 'id', header: 'ID' },
+    { key: 'groupName', header: 'Group / District' },
+    { key: 'stateName', header: 'State' },
     { key: 'assessmentDate', header: 'Date' },
     {
-      key: 'measurements',
-      header: 'Height / Weight',
-      render: (row) => `${row.heightCm} cm / ${row.weightKg} kg`,
+      key: 'rates',
+      header: 'Stunting / Wasting / UW',
+      render: (row) => `${row.stuntingPct}% / ${row.wastingPct}% / ${row.underweightPct}%`,
     },
     {
       key: 'riskStatus',
-      header: 'Status',
-      render: (row) => <RiskBadge status={row.statusLabel} />,
+      header: 'Risk',
+      render: (row) => <RiskBadge status={row.riskStatus} />,
     },
   ];
 
@@ -108,7 +99,7 @@ export default function ReportsPage() {
         <div>
           <h2 className="text-2xl font-bold text-slate-900">Reports</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Filter live MySQL screening analytics, save report snapshots, export CSV, or print.
+            Filter group prevalence analytics, save report snapshots, export CSV, or print.
           </p>
         </div>
 
@@ -141,7 +132,6 @@ export default function ReportsPage() {
         </div>
       </div>
 
-      {/* Filters */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-3 print:hidden">
         <select
           value={riskFilter}
@@ -149,7 +139,6 @@ export default function ReportsPage() {
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
         >
           <option value="All">All Risk Categories</option>
-          <option value="Pending AI">Pending AI</option>
           <option value="Low Risk">Low Risk</option>
           <option value="Moderate Risk">Moderate Risk</option>
           <option value="High Risk">High Risk</option>
@@ -159,39 +148,31 @@ export default function ReportsPage() {
           type="date"
           value={dateFrom}
           onChange={(e) => setDateFrom(e.target.value)}
-          aria-label="Date From"
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
         />
         <input
           type="date"
           value={dateTo}
           onChange={(e) => setDateTo(e.target.value)}
-          aria-label="Date To"
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
         />
       </div>
 
-      {error && (
-        <ErrorMessage
-          title="Report Error"
-          message={error}
-          onRetry={loadReports}
-        />
-      )}
+      {error && <ErrorMessage title="Report Error" message={error} onRetry={loadReports} />}
 
       {loading ? (
-        <LoadingSpinner message="Generating analytics from MySQL..." />
+        <LoadingSpinner message="Generating group analytics..." />
       ) : (
         <>
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs text-slate-500">Matched Children</p>
+              <p className="text-xs text-slate-500">Districts in DB</p>
               <p className="mt-1 text-2xl font-bold text-slate-900">
-                {summary?.totalChildren ?? 0}
+                {summary?.totalDistricts ?? 0}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs text-slate-500">Matched Assessments</p>
+              <p className="text-xs text-slate-500">Matched Predictions</p>
               <p className="mt-1 text-2xl font-bold text-slate-900">
                 {summary?.totalAssessments ?? 0}
               </p>
@@ -203,7 +184,7 @@ export default function ReportsPage() {
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs text-slate-500">Pending Review Alerts</p>
+              <p className="text-xs text-slate-500">Pending Alerts</p>
               <p className="mt-1 text-2xl font-bold text-[#DC2626]">
                 {summary?.pendingAlerts ?? 0}
               </p>
@@ -214,13 +195,13 @@ export default function ReportsPage() {
             <div className="mb-4 flex items-center gap-2 border-b border-slate-100 pb-3">
               <FileBarChart2 className="h-5 w-5 text-[#2563EB]" />
               <h3 className="text-base font-semibold text-slate-900">
-                Screening Records ({summary?.assessments?.length ?? 0})
+                Group Prediction Records ({summary?.assessments?.length ?? 0})
               </h3>
             </div>
             <DataTable
               columns={columns}
               data={summary?.assessments || []}
-              emptyMessage="No screening records match the selected date and risk filters."
+              emptyMessage="No group assessments match the selected filters."
             />
           </section>
 
@@ -229,29 +210,20 @@ export default function ReportsPage() {
               Saved Report Snapshots ({savedReports.length})
             </h3>
             {savedReports.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                No snapshots saved yet. Click &ldquo;Save Snapshot&rdquo; above to
-                record a report in MySQL.
-              </p>
+              <p className="text-xs text-slate-500">No snapshots saved yet.</p>
             ) : (
               <div className="divide-y divide-slate-100">
                 {savedReports.map((rep) => (
-                  <div
-                    key={rep.id}
-                    className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-                  >
+                  <div key={rep.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                     <div>
                       <p className="font-semibold text-slate-900">
                         {rep.id} — {rep.title}
                       </p>
                       <p className="text-slate-500">
-                        Filter: {rep.filterRiskStatus} • Children: {rep.totalChildrenCount} •
-                        Assessments: {rep.totalAssessmentsCount}
+                        Filter: {rep.filterRiskStatus} • Assessments: {rep.totalAssessmentsCount}
                       </p>
                     </div>
-                    <span className="text-slate-400">
-                      {rep.createdAt?.slice(0, 10)}
-                    </span>
+                    <span className="text-slate-400">{rep.createdAt?.slice(0, 10)}</span>
                   </div>
                 ))}
               </div>

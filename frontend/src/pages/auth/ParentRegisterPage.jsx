@@ -13,8 +13,10 @@ import {
   AlertCircle,
   CheckCircle2,
   ShieldCheck,
+  MapPin,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getDistrictStates, getDistricts } from '../../services/publicService';
 
 /**
  * Public Parent / Guardian registration page styled as a healthcare service portal.
@@ -28,13 +30,40 @@ export default function ParentRegisterPage() {
     fullName: '',
     email: '',
     phone: '',
+    stateName: '',
+    districtName: '',
     password: '',
     confirmPassword: '',
   });
+  const [states, setStates] = useState([]);
+  const [districts, setDistricts] = useState([]);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  React.useEffect(() => {
+    getDistrictStates()
+      .then((list) => {
+        setStates(list);
+        if (list.length > 0) {
+          setForm((prev) => ({ ...prev, stateName: prev.stateName || list[0] }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  React.useEffect(() => {
+    if (!form.stateName) return;
+    getDistricts({ state: form.stateName, limit: 200 })
+      .then((list) => {
+        setDistricts(list);
+        if (list.length > 0) {
+          setForm((prev) => ({ ...prev, districtName: list[0].districtName }));
+        }
+      })
+      .catch(() => {});
+  }, [form.stateName]);
 
   const handleChange = (field) => (e) => {
     setForm((prev) => ({ ...prev, [field]: e.target.value }));
@@ -48,9 +77,9 @@ export default function ParentRegisterPage() {
     const trimmedEmail = form.email.trim();
     const trimmedPhone = form.phone.trim();
 
-    if (!trimmedName || !trimmedEmail || !trimmedPhone || !form.password) {
+    if (!trimmedName || !trimmedEmail || !trimmedPhone || !form.password || !form.stateName || !form.districtName) {
       setError(
-        'Please complete all required fields: full name, email, phone number, and password.'
+        'Please complete all required fields: full name, email, phone, state, district, and password.'
       );
       return;
     }
@@ -82,6 +111,8 @@ export default function ParentRegisterPage() {
         email: trimmedEmail,
         phone: trimmedPhone,
         password: form.password,
+        stateName: form.stateName,
+        districtName: form.districtName,
       });
       navigate('/parent/dashboard', { replace: true });
     } catch (err) {
@@ -211,6 +242,53 @@ export default function ParentRegisterPage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label
+                    htmlFor="reg-state"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    Assigned State / UT <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="relative">
+                    <MapPin className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                    <select
+                      id="reg-state"
+                      value={form.stateName}
+                      onChange={handleChange('stateName')}
+                      className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-800 focus:border-[#0F2A56] focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    >
+                      {states.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="reg-district"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    Assigned District <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <select
+                    id="reg-district"
+                    value={form.districtName}
+                    onChange={handleChange('districtName')}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#0F2A56] focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  >
+                    {districts.map((d) => (
+                      <option key={d.id} value={d.districtName}>
+                        {d.districtName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
                     htmlFor="reg-email"
                     className="mb-1.5 block text-xs font-semibold text-slate-700"
                   >
@@ -248,6 +326,53 @@ export default function ParentRegisterPage() {
                       className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm text-slate-800 focus:border-[#0F2A56] focus:outline-none focus:ring-2 focus:ring-blue-100"
                     />
                   </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="reg-state"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    Assigned State / UT <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="relative">
+                    <MapPin className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                    <select
+                      id="reg-state"
+                      value={form.stateName}
+                      onChange={handleChange('stateName')}
+                      className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-800 focus:border-[#0F2A56] focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    >
+                      {states.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="reg-district"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    Assigned District <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <select
+                    id="reg-district"
+                    value={form.districtName}
+                    onChange={handleChange('districtName')}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:border-[#0F2A56] focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  >
+                    {districts.map((d) => (
+                      <option key={d.id} value={d.districtName}>
+                        {d.districtName}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

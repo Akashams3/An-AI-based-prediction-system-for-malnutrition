@@ -1,0 +1,4 @@
+Target,Best Model,MAE,RMSE,R2,Saved Model
+Children under 5 years who are stunted (height-for-age)18 (%),Extra Trees,5.045311614730879,6.4000811500034045,0.4276954023898847,../saved_models/Children_under_5_years_who_are_stunted_height-for-age18_percent.joblib
+Children under 5 years who are wasted (weight-for-height)18 (%),Extra Trees,2.456305949008498,3.12557490621074,0.768640951984719,../saved_models/Children_under_5_years_who_are_wasted_weight-for-height18_percent.joblib
+Children under 5 years who are underweight (weight-for-age)18 (%),Gradient Boosting,4.450021907134101,5.592364144662382,0.6680998061399219,../saved_models/Children_under_5_years_who_are_underweight_weight-for-age18_percent.joblib

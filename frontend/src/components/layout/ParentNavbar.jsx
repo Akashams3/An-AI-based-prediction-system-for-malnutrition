@@ -1,12 +1,8 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Menu, HeartPulse, User, UserPlus, LogOut } from 'lucide-react';
+import { Menu, HeartPulse, User, ClipboardCheck, LogOut } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
-/**
- * Top navigation bar for the Parent / Guardian Portal.
- * Displays only the authenticated parent's identity and parent-scoped actions.
- */
 export default function ParentNavbar({ onMenuClick }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -18,7 +14,6 @@ export default function ParentNavbar({ onMenuClick }) {
 
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6">
-      {/* Left: Mobile menu button + Portal Title */}
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -38,22 +33,21 @@ export default function ParentNavbar({ onMenuClick }) {
 
         <div className="hidden lg:block">
           <h1 className="text-sm font-semibold text-[#0F2A56]">
-            Family Nutrition &amp; Child Growth Portal
+            Regional &amp; Community Nutrition Screening Portal
           </h1>
           <p className="text-[11px] text-slate-500">
-            Private workspace for your registered children
+            District-level Stunting, Wasting &amp; Underweight AI Forecasting
           </p>
         </div>
       </div>
 
-      {/* Right: Quick Register Child, Parent Identity, Sign Out */}
       <div className="flex items-center gap-2.5 sm:gap-3">
         <Link
-          to="/parent/register-child"
+          to="/parent/assessment"
           className="hidden items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 sm:inline-flex"
         >
-          <UserPlus className="h-3.5 w-3.5" />
-          Register Child
+          <ClipboardCheck className="h-3.5 w-3.5" />
+          New Prediction
         </Link>
 
         <Link
@@ -66,9 +60,9 @@ export default function ParentNavbar({ onMenuClick }) {
           </div>
           <div className="hidden sm:block">
             <p className="text-xs font-semibold text-slate-900">
-              {user?.fullName || 'Parent User'}
+              {user?.fullName || 'Coordinator'}
             </p>
-            <p className="text-[11px] text-slate-500">Parent / Guardian</p>
+            <p className="text-[11px] text-slate-500">Community Coordinator</p>
           </div>
         </Link>
 
@@ -85,4 +79,3 @@ export default function ParentNavbar({ onMenuClick }) {
     </header>
   );
 }
-

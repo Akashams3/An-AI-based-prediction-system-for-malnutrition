@@ -20,15 +20,16 @@ import ParentAssessmentPage from './pages/parent/ParentAssessmentPage';
 import ParentHistoryPage from './pages/parent/ParentHistoryPage';
 import ParentGuidancePage from './pages/parent/ParentGuidancePage';
 import ParentSpecialistCarePage from './pages/parent/ParentSpecialistCarePage';
+import ParentEarlyWarningsPage from './pages/parent/ParentEarlyWarningsPage';
+import ParentNotificationsPage from './pages/parent/ParentNotificationsPage';
 import ParentProfilePage from './pages/parent/ParentProfilePage';
 import DashboardPage from './pages/DashboardPage';
-import RegisterChildPage from './pages/RegisterChildPage';
 import ChildrenRecordsPage from './pages/ChildrenRecordsPage';
 import ChildProfilePage from './pages/ChildProfilePage';
-import NutritionalAssessmentPage from './pages/NutritionalAssessmentPage';
-import RiskPredictionPage from './pages/RiskPredictionPage';
 import EarlyWarningAlertsPage from './pages/EarlyWarningAlertsPage';
 import DietRecommendationsPage from './pages/DietRecommendationsPage';
+import SpecialistReferralsPage from './pages/SpecialistReferralsPage';
+import AdminNotificationsPage from './pages/AdminNotificationsPage';
 import ReportsPage from './pages/ReportsPage';
 import SettingsPage from './pages/SettingsPage';
 
@@ -104,6 +105,14 @@ export default function App() {
                 path="/parent/specialist-care"
                 element={<ParentSpecialistCarePage />}
               />
+              <Route
+                path="/parent/early-warnings"
+                element={<ParentEarlyWarningsPage />}
+              />
+              <Route
+                path="/parent/notifications"
+                element={<ParentNotificationsPage />}
+              />
               <Route path="/parent/profile" element={<ParentProfilePage />} />
             </Route>
           </Route>
@@ -125,20 +134,12 @@ export default function App() {
               <Route path="/admin/dashboard" element={<DashboardPage />} />
               <Route
                 path="/admin/register-child"
-                element={<RegisterChildPage />}
+                element={<Navigate to="/admin/children" replace />}
               />
               <Route path="/admin/children" element={<ChildrenRecordsPage />} />
               <Route
                 path="/admin/children/:id"
                 element={<ChildProfilePage />}
-              />
-              <Route
-                path="/admin/nutritional-assessment"
-                element={<NutritionalAssessmentPage />}
-              />
-              <Route
-                path="/admin/risk-prediction"
-                element={<RiskPredictionPage />}
               />
               <Route
                 path="/admin/alerts"
@@ -147,6 +148,14 @@ export default function App() {
               <Route
                 path="/admin/diet-recommendations"
                 element={<DietRecommendationsPage />}
+              />
+              <Route
+                path="/admin/referrals"
+                element={<SpecialistReferralsPage />}
+              />
+              <Route
+                path="/admin/notifications"
+                element={<AdminNotificationsPage />}
               />
               <Route path="/admin/reports" element={<ReportsPage />} />
               <Route path="/admin/settings" element={<SettingsPage />} />

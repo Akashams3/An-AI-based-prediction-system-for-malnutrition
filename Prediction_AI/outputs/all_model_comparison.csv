@@ -1,0 +1,10 @@
+Target,Model,MAE,RMSE,R2
+Children under 5 years who are stunted (height-for-age)18 (%),Random Forest,5.171696883852691,6.5996049326453745,0.3914557679412821
+Children under 5 years who are stunted (height-for-age)18 (%),Extra Trees,5.045311614730879,6.4000811500034045,0.4276954023898847
+Children under 5 years who are stunted (height-for-age)18 (%),Gradient Boosting,5.167651938071067,6.536260157295948,0.403081645726289
+Children under 5 years who are wasted (weight-for-height)18 (%),Random Forest,2.477108356940509,3.1709079377660165,0.7618810647295894
+Children under 5 years who are wasted (weight-for-height)18 (%),Extra Trees,2.456305949008498,3.12557490621074,0.768640951984719
+Children under 5 years who are wasted (weight-for-height)18 (%),Gradient Boosting,2.5063766876725704,3.206892356900829,0.7564459079187302
+Children under 5 years who are underweight (weight-for-age)18 (%),Random Forest,4.573905099150142,5.81527354291225,0.6411136692078345
+Children under 5 years who are underweight (weight-for-age)18 (%),Extra Trees,4.575223087818698,5.865309957570112,0.6349111610775684
+Children under 5 years who are underweight (weight-for-age)18 (%),Gradient Boosting,4.450021907134101,5.592364144662382,0.6680998061399219

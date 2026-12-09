@@ -34,6 +34,8 @@ def register_parent(payload: ParentRegisterRequest, db: Session = Depends(get_db
         phone=payload.phone.strip(),
         password_hash=hash_password(payload.password),
         role="parent",
+        assigned_state=payload.state_name.strip(),
+        assigned_district=payload.district_name.strip(),
     )
     db.add(user)
     db.flush()

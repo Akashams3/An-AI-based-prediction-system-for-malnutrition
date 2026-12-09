@@ -55,7 +55,7 @@ export default function ParentProfilePage() {
         <div>
           <h2 className="text-2xl font-bold text-slate-900">My Profile</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Manage your Parent / Guardian account details saved in the database.
+            Manage your coordinator account details.
           </p>
         </div>
 
@@ -72,7 +72,7 @@ export default function ParentProfilePage() {
       {savedNotice && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
           <CheckCircle2 className="h-4 w-4" />
-          Profile updated successfully in MySQL.
+          Profile updated successfully.
         </div>
       )}
 

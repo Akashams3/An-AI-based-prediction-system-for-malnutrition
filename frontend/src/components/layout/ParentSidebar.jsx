@@ -2,10 +2,11 @@ import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
-  Users,
-  UserPlus,
+  MapPin,
   ClipboardCheck,
   History,
+  AlertTriangle,
+  Bell,
   Apple,
   Stethoscope,
   UserCircle,
@@ -15,32 +16,18 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
-const PARENT_NAV_ITEMS = [
+const COORDINATOR_NAV_ITEMS = [
   { label: 'Dashboard', path: '/parent/dashboard', icon: LayoutDashboard },
-  { label: 'My Children', path: '/parent/children', icon: Users },
-  { label: 'Register Child', path: '/parent/register-child', icon: UserPlus },
-  {
-    label: 'Nutritional Assessment',
-    path: '/parent/assessment',
-    icon: ClipboardCheck,
-  },
-  { label: 'Assessment History', path: '/parent/history', icon: History },
-  {
-    label: 'Risk & Diet Guidance',
-    path: '/parent/guidance',
-    icon: Apple,
-  },
-  {
-    label: 'Specialist Care',
-    path: '/parent/specialist-care',
-    icon: Stethoscope,
-  },
+  { label: 'District Explorer', path: '/parent/children', icon: MapPin },
+  { label: 'Run Group Prediction', path: '/parent/assessment', icon: ClipboardCheck },
+  { label: 'Prediction History', path: '/parent/history', icon: History },
+  { label: 'Early Warning', path: '/parent/early-warnings', icon: AlertTriangle },
+  { label: 'Notifications', path: '/parent/notifications', icon: Bell },
+  { label: 'Risk & Diet Guidance', path: '/parent/guidance', icon: Apple },
+  { label: 'Specialist Care', path: '/parent/specialist-care', icon: Stethoscope },
   { label: 'My Profile', path: '/parent/profile', icon: UserCircle },
 ];
 
-/**
- * Dedicated healthcare portal sidebar for Parent / Guardian accounts.
- */
 export default function ParentSidebar({ isOpen, onClose }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -66,7 +53,6 @@ export default function ParentSidebar({ isOpen, onClose }) {
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Brand Header */}
         <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-500 text-slate-950 shadow-sm">
@@ -77,7 +63,7 @@ export default function ParentSidebar({ isOpen, onClose }) {
                 NutriGuard AI
               </span>
               <span className="block text-[11px] font-medium text-teal-200">
-                Parent / Guardian Portal
+                Coordinator Portal
               </span>
             </div>
           </div>
@@ -92,12 +78,11 @@ export default function ParentSidebar({ isOpen, onClose }) {
           </button>
         </div>
 
-        {/* Navigation Links */}
         <nav
           className="flex-1 space-y-1 overflow-y-auto px-3 py-4"
-          aria-label="Parent Portal Navigation"
+          aria-label="Coordinator Portal Navigation"
         >
-          {PARENT_NAV_ITEMS.map((item) => {
+          {COORDINATOR_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -128,14 +113,13 @@ export default function ParentSidebar({ isOpen, onClose }) {
           })}
         </nav>
 
-        {/* Signed-in Parent Footer & Sign Out */}
         <div className="space-y-3 border-t border-white/10 p-4">
           <div className="rounded-xl bg-white/10 p-3">
             <p className="truncate text-xs font-semibold text-white">
-              {user?.fullName || 'Parent / Guardian'}
+              {user?.fullName || 'Community Coordinator'}
             </p>
             <p className="mt-0.5 truncate text-[11px] text-teal-200">
-              {user?.email || 'Family Account'}
+              {user?.email || 'Regional Account'}
             </p>
           </div>
 
@@ -152,4 +136,3 @@ export default function ParentSidebar({ isOpen, onClose }) {
     </>
   );
 }
-

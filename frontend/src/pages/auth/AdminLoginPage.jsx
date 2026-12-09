@@ -144,8 +144,7 @@ export default function AdminLoginPage() {
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#1E3A8A]" />
               <p className="text-[11px] leading-relaxed text-slate-600">
                 Public administrator self-registration is disabled for clinical
-                security. Accounts are provisioned directly in the database by
-                your system administrator.
+                security. Accounts are provisioned by your system administrator.
               </p>
             </div>
           </div>

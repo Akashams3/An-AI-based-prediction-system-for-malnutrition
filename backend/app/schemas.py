@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, EmailStr, Field
 
@@ -9,6 +9,8 @@ class ParentRegisterRequest(BaseModel):
     email: EmailStr
     phone: str = Field(..., min_length=5, max_length=30)
     password: str = Field(..., min_length=6, max_length=128)
+    state_name: str = Field(..., min_length=2, max_length=150)
+    district_name: str = Field(..., min_length=2, max_length=150)
 
 
 class LoginRequest(BaseModel):
@@ -33,6 +35,8 @@ class UserResponse(BaseModel):
     role: Literal["parent", "admin"]
     title: Optional[str] = None
     facility: Optional[str] = None
+    stateName: Optional[str] = None
+    districtName: Optional[str] = None
 
 
 class AuthResponse(BaseModel):
@@ -49,35 +53,20 @@ class UserPreferencesSchema(BaseModel):
     recordsPerPage: int = Field(default=10, ge=5, le=100)
 
 
-# ---------- Children ----------
-class ChildUpdateRequest(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=2, max_length=150)
-    dob: Optional[date] = None
-    ageMonths: Optional[int] = Field(default=None, ge=0, le=216)
-    gender: Optional[Literal["Male", "Female", "Other"]] = None
-    heightCm: Optional[float] = Field(default=None, ge=30, le=220)
-    weightKg: Optional[float] = Field(default=None, ge=1, le=150)
-    muacCm: Optional[float] = Field(default=None, ge=5, le=50)
-    guardianName: Optional[str] = Field(default=None, max_length=150)
-    guardianPhone: Optional[str] = Field(default=None, max_length=30)
-    regionOrWard: Optional[str] = Field(default=None, max_length=120)
-    notes: Optional[str] = None
-
-
-# ---------- Assessments ----------
-class AssessmentCreateRequest(BaseModel):
-    child_id: str
-    height_cm: float = Field(..., ge=30, le=220)
-    weight_kg: float = Field(..., ge=1, le=150)
-    muac_cm: Optional[float] = Field(default=None, ge=5, le=50)
-    notes: Optional[str] = None
+# ---------- Group / District Assessments ----------
+class GroupPredictionRequest(BaseModel):
+    district_code: Optional[str] = None
+    group_name: str = Field(..., min_length=2, max_length=180)
+    state_name: str = Field(default="Custom Region", max_length=150)
+    district_name: str = Field(default="Custom Group", max_length=150)
     assessment_date: Optional[date] = None
+    indicators: dict[str, Any] = Field(default_factory=dict)
+    notes: Optional[str] = None
 
 
 # ---------- Early Warning Alerts ----------
 class AlertCreateRequest(BaseModel):
-    child_id: str
-    assessment_id: Optional[str] = None
+    group_assessment_id: str
     risk_category: Literal["Low Risk", "Moderate Risk", "High Risk"]
     reason: str = Field(..., min_length=5, max_length=2000)
     recommended_action: Optional[str] = Field(default=None, max_length=2000)
@@ -89,16 +78,16 @@ class AlertReviewRequest(BaseModel):
     review_notes: Optional[str] = None
 
 
-# ---------- Nutrition Guidelines & Child Diet Plans ----------
+# ---------- Nutrition Guidelines & Group Intervention Plans ----------
 class NutritionGuidelineCreateRequest(BaseModel):
     title: str = Field(..., min_length=3, max_length=150)
     category: str = Field(..., min_length=2, max_length=80)
     target_risk_level: Literal["All", "Low Risk", "Moderate Risk", "High Risk"] = "All"
-    age_group_label: str = Field(default="All Ages", max_length=80)
+    age_group_label: str = Field(default="Under-5 Community", max_length=80)
     summary: str = Field(..., min_length=5)
     indian_diet_examples: str = Field(..., min_length=3)
     clinical_disclaimer: str = Field(
-        default="Supportive nutrition guidance only; does not replace individualized pediatric medical advice."
+        default="Community nutrition guidance only; coordinate severe cases with district pediatricians."
     )
 
 
@@ -113,9 +102,9 @@ class NutritionGuidelineUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
 
 
-class ChildDietPlanCreateRequest(BaseModel):
-    child_id: str
-    assessment_id: Optional[str] = None
+class GroupDietPlanCreateRequest(BaseModel):
+    group_assessment_id: str
+    guideline_ids: list[int] = Field(default_factory=list)
     protein_guidance: Optional[str] = None
     micronutrient_guidance: Optional[str] = None
     meal_frequency_guidance: Optional[str] = None
@@ -134,8 +123,7 @@ class SpecialistCreateRequest(BaseModel):
 
 
 class ReferralCreateRequest(BaseModel):
-    child_id: str
-    assessment_id: Optional[str] = None
+    group_assessment_id: str
     specialist_id: Optional[int] = None
     priority: Literal["Routine", "Priority", "Urgent"] = "Routine"
     reason: str = Field(..., min_length=5)
@@ -154,24 +142,19 @@ class ReportGenerateRequest(BaseModel):
     date_to: Optional[date] = None
 
 
-# ---------- AI Integration Hook Payload (Used later when AI is connected) ----------
-class AIRiskPredictionInput(BaseModel):
-    wfa_z_score: Optional[float] = None
-    hfa_z_score: Optional[float] = None
-    wfh_z_score: Optional[float] = None
-    baz_z_score: Optional[float] = None
-    wfa_status: Optional[str] = None
-    hfa_status: Optional[str] = None
-    wfh_status: Optional[str] = None
-    baz_status: Optional[str] = None
-    predicted_risk_category: Literal["Low Risk", "Moderate Risk", "High Risk"]
-    confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    contributing_factors: Optional[list[str]] = None
-    explanation: Optional[str] = None
-    recommended_followup_window: Optional[str] = None
-    model_version: str = Field(default="external-ai-v1", max_length=60)
-    raw_ai_payload: Optional[dict[str, Any]] = None
-    alert_reason: Optional[str] = None
-    recommended_action: Optional[str] = None
-    diet_plan: Optional[dict[str, Optional[str]]] = None
-    predicted_at: Optional[datetime] = None
+class CoordinatorNotificationCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    message: str = Field(min_length=2)
+    target_state: Optional[str] = Field(default=None, max_length=120)
+    target_district: Optional[str] = Field(default=None, max_length=120)
+    priority: Literal["Normal", "High", "Urgent"] = "Normal"
+
+
+class CoordinatorNotificationReportRequest(BaseModel):
+    reported_assessment_code: Optional[str] = Field(default=None, max_length=24)
+    coordinator_reply: Optional[str] = None
+
+
+class WorkflowStatusUpdateRequest(BaseModel):
+    status: Literal["Received", "Evaluated"]
+    notes: Optional[str] = None
